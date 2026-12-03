@@ -83,13 +83,13 @@ class RuleEngineTest {
     }
 
     @Test
-    fun `once schedule lives for one minute`() {
+    fun `once schedule becomes active at its time and stays active`() {
         val base = at(10, 0)
         val schedule = Schedule(mode = "once", onceAt = base)
         assertFalse(RuleEngine.scheduleActive(schedule, base - 1))
         assertTrue(RuleEngine.scheduleActive(schedule, base))
-        assertTrue(RuleEngine.scheduleActive(schedule, base + 59_000L))
-        assertFalse(RuleEngine.scheduleActive(schedule, base + 61_000L))
+        // 单次规则执行后由服务停用，这里不再用时间窗限制
+        assertTrue(RuleEngine.scheduleActive(schedule, base + 3_600_000L))
     }
 
     /* ---------------------------- 条件求值 ------------------------------ */

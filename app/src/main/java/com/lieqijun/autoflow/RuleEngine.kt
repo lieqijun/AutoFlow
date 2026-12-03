@@ -21,7 +21,8 @@ object RuleEngine {
 
     /** 规则是否在本次评估中"有资格"运行（重复方式：每天/星期/单次） */
     fun scheduleActive(schedule: Schedule, now: Long): Boolean = when {
-        schedule.isOnce -> schedule.onceAt > 0L && now >= schedule.onceAt && now < schedule.onceAt + 60_000L
+        // 单次：到点后生效，执行一次即由服务自动停用，不会每天重复
+        schedule.isOnce -> schedule.onceAt > 0L && now >= schedule.onceAt
         schedule.days.isEmpty() -> true
         else -> weekdayOf(now) in schedule.days
     }

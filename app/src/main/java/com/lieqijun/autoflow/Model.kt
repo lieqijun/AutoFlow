@@ -6,7 +6,7 @@ import java.util.UUID
  * 规则的重复方式，对整条规则生效（而不是挂在某个触发/条件上）。
  *
  * - mode = "daily"：每天，或只在你勾选的星期生效（days 为空表示每天）
- * - mode = "once" ：只在 onceAt 这一个时间点生效，执行过一次后规则自动停用
+ * - mode = "once" ：到 onceAt 之后生效，执行一次后规则自动停用
  */
 data class Schedule(
     val mode: String = "daily",

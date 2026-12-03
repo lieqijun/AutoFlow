@@ -141,7 +141,11 @@ class AutomationService : Service() {
 
             for (rule in rules) {
                 // 重复方式挂在规则上：每天 / 指定星期 / 单次
-                if (!RuleEngine.scheduleActive(rule.schedule, state.now)) continue
+                if (!RuleEngine.scheduleActive(rule.schedule, state.now)) {
+                    // 不在生效期时清掉"已触发"标记，下一个周期才能重新触发
+                    lastMatched.remove(rule.id)
+                    continue
+                }
 
                 if (rule.triggers.isNotEmpty()) {
                     if (!RuleEngine.shouldEvaluate(rule, events, previousState, state)) continue

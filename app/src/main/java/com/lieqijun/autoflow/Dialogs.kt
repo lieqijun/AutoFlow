@@ -402,6 +402,10 @@ internal class ScheduleDialog(
             addView(act.label("执行时间"))
             addView(dateText)
             addView(timeText)
+            addView(
+                act.text("到点后生效，执行一次即自动停用。", 11f, act.clr(R.color.text_hint))
+                    .apply { setPadding(0, act.dp(6), 0, 0) }
+            )
         }
         body.addView(onceBlock, LinearLayout.LayoutParams(MP, WC))
 
