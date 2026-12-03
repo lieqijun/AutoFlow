@@ -47,17 +47,30 @@ KEYSTORE_KEY_PASSWORD=******
 ```
 
 `KEYSTORE_ALIAS` 可以省略，脚本会用 `KeyStore` API 自动读取第一个私钥别名。
-没有提供签名信息时，`assembleRelease` 产出 `app-release-unsigned.apk`，构建不会失败。
+本地没有签名信息时，`assembleRelease` 产出 `app-release-unsigned.apk`，构建不会失败；
+CI 里会设置 `REQUIRE_SIGNING=true`，拿不到密钥直接让流水线失败，不会产出未签名包。
+
+### 版本号
+
+`versionName` / `versionCode` 默认取**北京时间**的构建时刻，无需手改：
+
+| 字段 | 规则 | 示例 |
+| --- | --- | --- |
+| `versionName` | `yyyy.MM.dd-HHmm` | `2026.12.03-1143` |
+| `versionCode` | `yyMMddHH`（单调递增且 < 21 亿） | `26120311` |
+
+CI 会用 `TZ=Asia/Shanghai` 算好这两个值再通过 `APP_VERSION_NAME` / `APP_VERSION_CODE` 传入，保证 APK 文件名与 `versionName` 完全一致。
 
 ## CI
 
-`.github/workflows/android.yml` 在每次 push / PR / 打 tag 时：
+`.github/workflows/android.yml` 在 push `main`、打 `v*` tag 或手动触发时：
 
 1. 跑单元测试
-2. 用 `KEYSTORE_TOKEN` 从私有仓库 `lieqijun/keystore` 拉取 `app.p12`（拿不到则降级为未签名包，并给出 warning）
-3. 构建 debug + release APK
-4. 校验签名、生成 SHA256、上传 artifact
-5. 推送 `v*` tag 时自动创建 GitHub Release
+2. 用 `KEYSTORE_TOKEN` 从私有仓库 `lieqijun/keystore` 拉取 `app.p12`，**拉不到直接失败**
+3. 只构建 **release** 包（R8 + 资源压缩）
+4. 校验签名、生成 SHA256、把体积构成写进 job summary
+5. 上传 `AutoFlow-<北京时间>.apk` 单个产物
+6. 推送 `v*` tag 时自动创建 GitHub Release
 
 需要在仓库 `Settings → Secrets and variables → Actions` 配置：
 
@@ -66,7 +79,7 @@ KEYSTORE_KEY_PASSWORD=******
 | `KEYSTORE_PASSWORD` | p12 的 store password / key password |
 | `KEYSTORE_TOKEN` | 有 `lieqijun/keystore` 读权限的 PAT |
 
-下载地址：`Actions` → 对应 run → `Artifacts` → `AutoFlow-<run_number>`。
+下载地址：`Actions` → 对应 run → `Artifacts` → `AutoFlow-<北京时间>`，里面只有一个签名好的 APK 和 `SHA256SUMS.txt`。
 
 ## 项目结构
 

@@ -1,4 +1,7 @@
 import java.security.KeyStore
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Properties
 
 plugins {
@@ -7,10 +10,25 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-/**
- * 签名信息优先从环境变量读取（CI 使用），其次读取根目录 keystore.properties（本地使用）。
- * 两者都没有时，release 包产出未签名 APK，构建不会失败。
- */
+/* ------------------------------------------------------------------ */
+/* 版本号：北京时间日期时间                                             */
+/* ------------------------------------------------------------------ */
+
+val beijingZone: ZoneId = ZoneId.of("Asia/Shanghai")
+val buildTime: ZonedDateTime = ZonedDateTime.now(beijingZone)
+
+/** 形如 2026.12.03-1141，CI 会通过 APP_VERSION_NAME 传入同一时刻的值保证文件名一致 */
+val appVersionName: String = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() }
+    ?: buildTime.format(DateTimeFormatter.ofPattern("yyyy.MM.dd-HHmm"))
+
+/** versionCode 需单调递增且 < 2100000000：yyMMddHH，2099 年仍安全 */
+val appVersionCode: Int = System.getenv("APP_VERSION_CODE")?.takeIf { it.isNotBlank() }?.toIntOrNull()
+    ?: buildTime.format(DateTimeFormatter.ofPattern("yyMMddHH")).toInt()
+
+/* ------------------------------------------------------------------ */
+/* 签名：环境变量（CI） > keystore.properties（本地）                    */
+/* ------------------------------------------------------------------ */
+
 val signingProps = Properties().apply {
     val localFile = rootProject.file("keystore.properties")
     if (localFile.exists()) {
@@ -40,7 +58,15 @@ val keystoreAlias: String? = secret("KEYSTORE_ALIAS")
     ?: keystoreFile?.let { f -> keystoreStorePassword?.let { detectKeyAlias(f, it) } }
 val keystoreKeyPassword: String? = secret("KEYSTORE_KEY_PASSWORD") ?: keystoreStorePassword
 
-val canSignRelease = keystoreFile != null && !keystoreStorePassword.isNullOrBlank() && !keystoreAlias.isNullOrBlank()
+val canSignRelease =
+    keystoreFile != null && !keystoreStorePassword.isNullOrBlank() && !keystoreAlias.isNullOrBlank()
+
+// CI 强制要求签名包：拿不到密钥就在配置阶段直接失败，避免产出 unsigned 包混进 artifact
+if (System.getenv("REQUIRE_SIGNING").toBoolean() && !canSignRelease) {
+    throw GradleException(
+        "REQUIRE_SIGNING=true 但签名信息不完整：请检查 KEYSTORE_FILE / KEYSTORE_PASSWORD / KEYSTORE_ALIAS"
+    )
+}
 
 android {
     namespace = "com.lieqijun.autoflow"
@@ -50,8 +76,8 @@ android {
         applicationId = "com.lieqijun.autoflow"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
     }
 
     signingConfigs {
@@ -71,11 +97,12 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
-            versionNameSuffix = "-debug"
         }
         release {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            // 体积主要来自 Compose 运行时，R8 + 资源压缩后可压到原来的 1/4 左右
+            isMinifyEnabled = true
+            isShrinkResources = true
+            isDebuggable = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("release")
         }
@@ -92,11 +119,22 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = false
     }
 
     packaging {
         resources {
-            excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "META-INF/*.kotlin_module")
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/*.kotlin_module",
+                "/META-INF/*.version",
+                "/META-INF/DEPENDENCIES",
+                "/META-INF/LICENSE*",
+                "/META-INF/NOTICE*",
+                "kotlin/**",
+                "DebugProbesKt.bin",
+                "**/*.kotlin_metadata"
+            )
         }
     }
 
@@ -107,15 +145,13 @@ android {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
-    debugImplementation("androidx.compose.ui:ui-tooling")
 
     testImplementation("junit:junit:4.13.2")
 }
