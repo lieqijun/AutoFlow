@@ -151,8 +151,9 @@ jobs:
           sha256sum "${OUT}" | tee dist/SHA256SUMS.txt
 
           TOTAL=$(stat -c%s "${OUT}")
-          DEX=$(unzip -l "${OUT}" | awk '/\.dex$/ {s+=$1} END {print s+0}')
-          RES=$(unzip -l "${OUT}" | awk '/res\/|resources.arsc/ {s+=$1} END {print s+0}')
+          DEX=$(unzip -v "${OUT}" | awk '/\.dex$/ {s+=$3} END {print s+0}')
+          RES=$(unzip -v "${OUT}" | awk '/res\/|resources.arsc/ {s+=$3} END {print s+0}')
+          LIB=$(unzip -v "${OUT}" | awk '/lib\/.*\.so$/ {s+=$3} END {print s+0}')
           {
             echo "### AutoFlow 构建结果"
             echo ""
@@ -160,9 +161,10 @@ jobs:
             echo "| --- | --- |"
             echo "| 版本（北京时间） | ${{ steps.ver.outputs.name }} |"
             echo "| versionCode | ${{ steps.ver.outputs.code }} |"
-            echo "| 体积 | $((TOTAL / 1024)) KB |"
+            echo "| APK 体积 | $((TOTAL / 1024)) KB |"
             echo "| dex | $((DEX / 1024)) KB |"
             echo "| 资源 | $((RES / 1024)) KB |"
+            echo "| native | $((LIB / 1024)) KB |"
             echo "| 签名 | $(grep -m1 'Signer: certificate DN' /tmp/signer.txt 2>/dev/null | sed 's/.*DN: //' || echo '-') |"
             echo ""
             echo "SHA256：\`$(cut -d' ' -f1 dist/SHA256SUMS.txt)\`"

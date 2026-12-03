@@ -133,7 +133,9 @@ android {
                 "/META-INF/NOTICE*",
                 "kotlin/**",
                 "DebugProbesKt.bin",
-                "**/*.kotlin_metadata"
+                "**/*.kotlin_metadata",
+                "kotlin-tooling-metadata.json",
+                "META-INF/version-control-info.textproto"
             )
         }
     }
