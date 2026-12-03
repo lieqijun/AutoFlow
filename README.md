@@ -22,7 +22,17 @@
 ## 体积
 
 界面使用 framework 原生控件（`View` + 代码布局），不依赖 Compose / AppCompat / Material 组件库。
-release 开启 R8 + 资源压缩后，签名 APK 约 **300 KB**（构建日志与 job summary 里有实测构成）。
+release 开启 R8 + 资源压缩后，签名 APK 实测 **133 KB**：
+
+| 项 | 大小 |
+| --- | --- |
+| APK | 135.7 KB |
+| dex（未压缩） | 232 KB |
+| 资源 `resources.arsc` | 8.2 KB |
+| native `.so` | 0 |
+
+对比之前 Compose 版本的 1.06 MB，减少约 87%。整套界面代码（列表、编辑器、三类配置对话框）只占很小的比例，
+体积基本就是 Kotlin 标准库 + 协程 + 前台服务用到的 `androidx.core` 通知 API。
 
 ## 构建
 
