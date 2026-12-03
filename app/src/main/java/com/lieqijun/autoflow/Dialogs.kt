@@ -176,7 +176,7 @@ internal class SsidDialog(
     private val title: String,
     initialSsid: String,
     private val modeOptions: List<Pair<String, String>>?,
-    initialMode: String = "is",
+    private val initialMode: String = "is",
     private val onResult: (String, String) -> Unit
 ) {
     private val input = act.input("SSID 名称", initialSsid)
@@ -234,7 +234,7 @@ internal class SsidDialog(
 
 internal class AppActionDialog(
     private val act: MainActivity,
-    initial: Action.App,
+    private val initial: Action.App,
     private val onResult: (Action.App) -> Unit
 ) {
     private val packageInput = act.input("包名，如 com.tencent.mm", initial.packageName)
@@ -249,7 +249,7 @@ internal class AppActionDialog(
         body.addView(
             act.radio(
                 listOf("true" to "打开应用", "false" to "关闭应用（强制停止）"),
-                if (initial.enable) "true" else "false"
+                if (enable) "true" else "false"
             ) { enable = it == "true" },
             LinearLayout.LayoutParams(MP, WC)
         )
