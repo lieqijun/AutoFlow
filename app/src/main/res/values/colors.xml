@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 浅色 -->
+    <color name="bg_page">#FAFAF8</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="text_main">#2C2C2A</color>
+    <color name="text_muted">#5F5E5A</color>
+    <color name="text_hint">#888780</color>
+    <color name="title">#26215C</color>
+    <color name="accent">#185FA5</color>
+    <color name="on_accent">#FFFFFF</color>
+    <color name="stroke">#E7E6E1</color>
+    <color name="nav_bg">#FFFFFF</color>
+    <color name="ripple">#14000000</color>
+
+    <color name="blue_panel">#E6F1FB</color>
+    <color name="blue_text">#185FA5</color>
+    <color name="green_panel">#E1F5EE</color>
+    <color name="green_text">#0F6E56</color>
+    <color name="amber_panel">#FAEEDA</color>
+    <color name="amber_text">#854F0B</color>
+    <color name="red_panel">#FCEBEB</color>
+    <color name="red_text">#A32D2D</color>
+</resources>

@@ -21,8 +21,8 @@
 
 ## 体积
 
-release 开启 R8 full mode + 资源压缩后，签名 APK 约 **1.1 MB**（dex 940 KB / 资源 90 KB / native 40 KB），
-相比未开启混淆时的 7.5 MB 减少约 85%。体积主要由 Compose 运行时决定，不再有进一步压缩空间。
+界面使用 framework 原生控件（`View` + 代码布局），不依赖 Compose / AppCompat / Material 组件库。
+release 开启 R8 + 资源压缩后，签名 APK 约 **300 KB**（构建日志与 job summary 里有实测构成）。
 
 ## 构建
 
@@ -98,9 +98,15 @@ app/src/main/java/com/lieqijun/autoflow/
 ├── RootShell.kt          su / sh 命令执行封装
 ├── AutomationService.kt  前台服务与轮询引擎
 ├── BootReceiver.kt       开机自启
-└── UI.kt                 Jetpack Compose 界面
+├── MainActivity.kt       主界面（规则列表 / 设置 / 日志 / 规则明细）
+├── EditorPage.kt         规则编辑器与三类配置对话框
+└── UiKit.kt              视图构建工具（dp、圆角背景、按钮、输入框等）
+app/src/main/res/values/        浅色配色与主题
+app/src/main/res/values-night/  深色配色与主题（跟随系统）
 app/src/test/...          规则引擎单元测试
 ```
+
+界面全部用 framework 控件以代码构建，深浅色通过 `values-night` 资源自动跟随系统的深色模式切换。
 
 ## 权限说明
 

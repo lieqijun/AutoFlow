@@ -5,7 +5,6 @@
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
 
-# Compose 的 consumer rules 已随 AAR 提供；协程库自带规则。
-# 仅忽略编译期注解，避免 R8 因缺失注解类而告警。
+# 协程库自带 consumer 规则；这里只忽略编译期注解，避免 R8 因缺失注解类而告警。
 -dontwarn org.jetbrains.annotations.**
 -dontwarn kotlinx.coroutines.**

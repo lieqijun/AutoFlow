@@ -7,7 +7,6 @@ import java.util.Properties
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 /* ------------------------------------------------------------------ */
@@ -99,7 +98,7 @@ android {
             applicationIdSuffix = ".debug"
         }
         release {
-            // 体积主要来自 Compose 运行时，R8 + 资源压缩后可压到原来的 1/4 左右
+            // 纯 framework 控件，R8 主要裁掉未用的 androidx.core 与协程分支
             isMinifyEnabled = true
             isShrinkResources = true
             isDebuggable = false
@@ -118,7 +117,6 @@ android {
     }
 
     buildFeatures {
-        compose = true
         buildConfig = false
     }
 
@@ -146,14 +144,9 @@ android {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.15.0")
-    implementation("androidx.activity:activity-compose:1.9.3")
+    // 仅保留后台服务需要的通知 / 兼容 API，UI 全部使用 framework 控件
+    implementation("androidx.core:core:1.15.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-
-    implementation(platform("androidx.compose:compose-bom:2024.12.01"))
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.material3:material3")
 
     testImplementation("junit:junit:4.13.2")
 }
