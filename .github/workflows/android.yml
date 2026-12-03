@@ -1,0 +1,173 @@
+name: Android CI
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Unit tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Fetch signing keystore
+        id: keystore
+        env:
+          KEYSTORE_TOKEN: ${{ secrets.KEYSTORE_TOKEN }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          set -uo pipefail
+          mkdir -p signing
+          echo "signed=false" >> "$GITHUB_OUTPUT"
+
+          if [ -z "${KEYSTORE_TOKEN:-}" ]; then
+            echo "::warning title=缺少签名密钥::未配置 KEYSTORE_TOKEN，本次只产出未签名 release 包"
+            exit 0
+          fi
+
+          URLS="
+          https://api.github.com/repos/lieqijun/keystore/contents/app.p12
+          https://raw.githubusercontent.com/lieqijun/keystore/main/app.p12
+          https://raw.githubusercontent.com/lieqijun/keystore/master/app.p12
+          "
+
+          for url in $URLS; do
+            echo "尝试下载 $url"
+            if curl -fsSL --retry 2 --max-time 60 \
+                 -H "Authorization: Bearer ${KEYSTORE_TOKEN}" \
+                 -H "Accept: application/vnd.github.raw" \
+                 "$url" -o signing/app.p12; then
+              # GitHub 出错时会返回 JSON（首字节 '{'），这里排除掉
+              if [ -s signing/app.p12 ] && ! head -c 1 signing/app.p12 | grep -q '{'; then
+                echo "keystore 下载成功"
+                break
+              fi
+            fi
+            rm -f signing/app.p12
+          done
+
+          if [ ! -s signing/app.p12 ]; then
+            echo "::warning title=签名密钥不可用::无法从 lieqijun/keystore 获取 app.p12，请检查 KEYSTORE_TOKEN 是否有该仓库读权限。本次构建为未签名包。"
+            exit 0
+          fi
+
+          if [ -z "${KEYSTORE_PASSWORD:-}" ]; then
+            echo "::warning title=缺少 KEYSTORE_PASSWORD::已拿到 keystore 但无密码，构建为未签名包"
+            exit 0
+          fi
+
+          if ! keytool -list -keystore signing/app.p12 -storepass "${KEYSTORE_PASSWORD}" > /dev/null 2>&1; then
+            echo "::warning title=keystore 密码错误::无法用 KEYSTORE_PASSWORD 打开 app.p12，构建为未签名包"
+            exit 0
+          fi
+
+          ALIAS=$(keytool -list -keystore signing/app.p12 -storepass "${KEYSTORE_PASSWORD}" 2>/dev/null \
+            | awk -F',' '/PrivateKeyEntry/ {print $1; exit}' \
+            | sed 's/^Alias name: //' | xargs || true)
+          if [ -z "${ALIAS}" ]; then
+            echo "::warning title=未找到私钥别名::keystore 中没有 PrivateKeyEntry，构建为未签名包"
+            exit 0
+          fi
+
+          echo "签名别名：${ALIAS}"
+          {
+            echo "KEYSTORE_FILE=${GITHUB_WORKSPACE}/signing/app.p12"
+            echo "KEYSTORE_PASSWORD=${KEYSTORE_PASSWORD}"
+            echo "KEYSTORE_ALIAS=${ALIAS}"
+            echo "KEYSTORE_KEY_PASSWORD=${KEYSTORE_PASSWORD}"
+          } >> "$GITHUB_ENV"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build debug and release
+        run: ./gradlew :app:assembleDebug :app:assembleRelease --stacktrace
+
+      - name: Collect and verify APKs
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          VERSION=$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | head -1 | cut -d'"' -f2)
+          echo "版本：${VERSION}"
+
+          for f in app/build/outputs/apk/release/*.apk; do
+            [ -e "$f" ] || continue
+            cp "$f" "dist/AutoFlow-${VERSION}-$(basename "$f" .apk | sed 's/^app-//').apk"
+          done
+          for f in app/build/outputs/apk/debug/*.apk; do
+            [ -e "$f" ] || continue
+            cp "$f" "dist/AutoFlow-${VERSION}-debug.apk"
+          done
+
+          ls -l dist
+
+          if ls dist/*-release.apk > /dev/null 2>&1; then
+            BUILD_TOOLS=$(ls -d "${ANDROID_HOME}"/build-tools/* 2>/dev/null | sort -V | tail -1)
+            if [ -n "${BUILD_TOOLS}" ] && [ -x "${BUILD_TOOLS}/apksigner" ]; then
+              echo "校验签名："
+              "${BUILD_TOOLS}/apksigner" verify --print-certs dist/*-release.apk
+            fi
+          fi
+
+          sha256sum dist/*.apk | tee dist/SHA256SUMS.txt
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoFlow-${{ github.run_number }}
+          path: dist/
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.apk
+          generate_release_notes: true
+          fail_on_unmatched_files: false
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "### AutoFlow 构建结果"
+            echo ""
+            if [ -d dist ] && ls dist/*.apk > /dev/null 2>&1; then
+              echo "| 文件 | 大小 |"
+              echo "| --- | --- |"
+              ls -lh dist/*.apk | awk '{print "| " $9 " | " $5 " |"}'
+            else
+              echo "未生成 APK。"
+            fi
+            echo ""
+            echo "签名状态：${{ steps.keystore.outputs.signed }}"
+          } >> "$GITHUB_STEP_SUMMARY"

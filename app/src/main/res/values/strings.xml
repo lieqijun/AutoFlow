@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">自动化引擎</string>
+    <string name="notification_channel_name">自动化服务</string>
+    <string name="notification_channel_description">后台监听网络状态并执行规则</string>
+</resources>
