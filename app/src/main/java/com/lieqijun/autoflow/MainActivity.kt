@@ -268,7 +268,7 @@ class MainActivity : Activity() {
             lineSpacingDp = 3
         ).apply {
             maxLines = 2
-            ellipsize = android.text.TextOverflow.ELLIPSIS
+            ellipsize = android.text.TextUtils.TruncateAt.END
             setPadding(0, dp(3), 0, 0)
         }
         info.addView(brief)
