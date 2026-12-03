@@ -94,7 +94,7 @@ CI 会用 `TZ=Asia/Shanghai` 算好这两个值再通过 `APP_VERSION_NAME` / `A
 | `KEYSTORE_PASSWORD` | p12 的 store password / key password |
 | `KEYSTORE_TOKEN` | 有 `lieqijun/keystore` 读权限的 PAT |
 
-下载地址：`Actions` → 对应 run → `Artifacts` → `AutoFlow-<北京时间>`，里面只有一个签名好的 APK 和 `SHA256SUMS.txt`。
+下载地址：`Actions` → 对应 run → `Artifacts` → `AutoFlow-<北京时间>`，解压后只有一个签名好的 APK。
 
 ## 项目结构
 
