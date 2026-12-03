@@ -106,12 +106,12 @@ fun AutoFlowApp() {
         try {
             batteryLauncher.launch(
                 Intent(
-                    Settings.ACTION_REQUEST_IGNORE_BATTERIES_OPTIMIZATIONS,
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                     Uri.parse("package:${context.packageName}")
                 )
             )
         } catch (e: Exception) {
-            batteryLauncher.launch(Intent(Settings.ACTION_IGNORE_BATTERIES_OPTIMIZATIONS_SETTINGS))
+            batteryLauncher.launch(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         }
     }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
