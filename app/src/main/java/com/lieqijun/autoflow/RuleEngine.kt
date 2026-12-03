@@ -21,8 +21,8 @@ object RuleEngine {
 
     /** 规则是否在本次评估中"有资格"运行（重复方式：每天/星期/单次） */
     fun scheduleActive(schedule: Schedule, now: Long): Boolean = when {
-        // 单次：到点后生效，执行一次即由服务自动停用，不会每天重复
-        schedule.isOnce -> schedule.onceAt > 0L && now >= schedule.onceAt
+        // 单次：不限定时间，第一次命中的触发就会执行，执行后由服务自动停用
+        schedule.isOnce -> true
         schedule.days.isEmpty() -> true
         else -> weekdayOf(now) in schedule.days
     }
@@ -98,7 +98,8 @@ object RuleEngine {
     }
 
     /**
-     * 下一次需要"到点触发"的时间戳：取所有启用的定时触发与单次规则里最近的一个。
+     * 下一次需要"到点触发"的时间戳：取所有启用的「定时」触发里最近的一个。
+     * 单次规则同样要排闹钟（它也可能带定时触发），只是跑完一次后自动停用。
      * 没有定时类规则时返回 null，服务会取消闹钟，只靠系统事件与兜底轮询。
      */
     fun nextFireAt(rules: List<Rule>, after: Long): Long? {
@@ -111,10 +112,6 @@ object RuleEngine {
 
         for (rule in rules) {
             if (!rule.enabled) continue
-            if (rule.schedule.isOnce) {
-                if (rule.schedule.onceAt > after) consider(rule.schedule.onceAt)
-                continue
-            }
             for (trigger in rule.triggers) {
                 if (trigger !is Trigger.TimeAt) continue
                 val secondOfDay = parseSecondOfDay(trigger.time) ?: continue

@@ -34,14 +34,13 @@ private const val REQ_NOTIFICATION = 1003
 
 class MainActivity : Activity() {
 
-    private enum class Screen { RULES, SETTINGS, LOGS }
+    private enum class Screen { RULES, SETTINGS }
     private enum class Page { HOME, DETAIL, EDIT }
 
     private var screen = Screen.RULES
     private var page = Page.HOME
 
     private var rules: MutableList<Rule> = mutableListOf()
-    private var logs: MutableList<LogEntry> = mutableListOf()
     private var ruleAdapter: RuleAdapter? = null
 
     private var rootAvailable = false
@@ -55,8 +54,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Store.clearLegacyLogs(this)
         rules = Store.loadRules(this)
-        logs = Store.loadLogs(this)
         bootAuto = Store.bootAutoStart(this)
         keepAlive = Store.keepAliveNotification(this)
 
@@ -124,20 +123,12 @@ class MainActivity : Activity() {
         return view
     }
 
-    private fun canGoBack(): Boolean = page != Page.HOME || screen == Screen.LOGS
+    private fun canGoBack(): Boolean = page != Page.HOME
 
     private fun goBack(): Boolean {
         if (!canGoBack()) return false
-        if (page != Page.HOME) {
-            showHome()
-            return true
-        }
-        if (screen == Screen.LOGS) {
-            screen = Screen.SETTINGS
-            showHome()
-            return true
-        }
-        return false
+        showHome()
+        return true
     }
 
     override fun onBackPressed() {
@@ -213,7 +204,6 @@ class MainActivity : Activity() {
         when (screen) {
             Screen.RULES -> content.addView(buildRulesPage(), FrameLayout.LayoutParams(MP, MP))
             Screen.SETTINGS -> content.addView(buildSettingsPage(), FrameLayout.LayoutParams(MP, MP))
-            Screen.LOGS -> content.addView(buildLogsPage(), FrameLayout.LayoutParams(MP, MP))
         }
 
         root.addView(buildBottomNav())
@@ -326,7 +316,7 @@ class MainActivity : Activity() {
         }
 
         val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        info.addView(text(rule.name, 13.5f, clr(R.color.text_main), bold = true))
+        info.addView(text(rule.name.ifBlank { "未命名规则" }, 13.5f, clr(R.color.text_main), bold = true))
         val brief = text(
             rule.brief(),
             11f,
@@ -415,7 +405,6 @@ class MainActivity : Activity() {
         val data = cardBox()
         data.addView(settingItem("导出规则", "导出为文本并分享") { exportRules() })
         data.addView(settingItem("导入规则", "从文件导入，会覆盖现有规则") { pickImportFile() })
-        data.addView(settingItem("日志查看", "查看规则触发与执行记录") { openLogs() })
         col.addView(data, LinearLayout.LayoutParams(MP, WC))
 
         scroll.addView(col)
@@ -457,105 +446,6 @@ class MainActivity : Activity() {
         row.addView(box, LinearLayout.LayoutParams(0, WC, 1f))
         row.addView(text("›", 16f, clr(R.color.text_hint)))
         return row
-    }
-
-    /* ------------------------------------------------------------------ */
-    /* 日志                                                                 */
-    /* ------------------------------------------------------------------ */
-
-    private fun openLogs() {
-        logs = Store.loadLogs(this)
-        screen = Screen.LOGS
-        showHome()
-    }
-
-    private fun buildLogsPage(): View {
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), 0, dp(14), 0)
-        }
-        val head = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(4), 0, dp(4))
-        }
-        head.addView(linkText("‹ 设置", clr(R.color.accent), 12f) { backToSettings() })
-        head.addView(
-            text("运行日志 · ${logs.size}", 14f, clr(R.color.text_main), bold = true)
-                .apply { gravity = Gravity.CENTER },
-            LinearLayout.LayoutParams(0, WC, 1f)
-        )
-        head.addView(linkText("刷新", clr(R.color.accent), 12f) {
-            logs = Store.loadLogs(this)
-            showHome()
-        })
-        head.addView(linkText("清空", clr(R.color.red_text), 12f) {
-            Store.clearLogs(this)
-            logs = Store.loadLogs(this)
-            showHome()
-        })
-        col.addView(head)
-
-        if (logs.isEmpty()) {
-            col.addView(
-                text("暂无日志，触发规则后会在这里记录。", 12f, clr(R.color.text_hint))
-                    .apply { setPadding(dp(4), dp(16), 0, 0) }
-            )
-        } else {
-            val list = ListView(this).apply {
-                divider = null
-                dividerHeight = 0
-                clipToPadding = false
-                setPadding(0, 0, 0, dp(12))
-                selector = ColorDrawable(Color.TRANSPARENT)
-                adapter = LogAdapter()
-            }
-            col.addView(list, LinearLayout.LayoutParams(MP, 0, 1f))
-        }
-        return col
-    }
-
-    private fun backToSettings() {
-        screen = Screen.SETTINGS
-        showHome()
-    }
-
-    private inner class LogAdapter : BaseAdapter() {
-        override fun getCount(): Int = logs.size
-        override fun getItem(position: Int): Any? = logs[position]
-        override fun getItemId(position: Int): Long = position.toLong()
-        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-            val entry = logs[position]
-            val wrapper = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(0, dp(4), 0, dp(4))
-            }
-            val card = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                background = roundBg(clr(R.color.surface), 8, 1, clr(R.color.stroke))
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-            }
-            val head = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            head.addView(
-                text(entry.ruleName, 12f, clr(R.color.text_main), bold = true),
-                LinearLayout.LayoutParams(0, WC, 1f)
-            )
-            head.addView(text(formatTime(entry.time), 11f, clr(R.color.text_hint)))
-            card.addView(head)
-            card.addView(
-                text(
-                    entry.message,
-                    11f,
-                    if (entry.success) clr(R.color.green_text) else clr(R.color.red_text),
-                    lineSpacingDp = 3
-                ).apply { setPadding(0, dp(4), 0, 0) }
-            )
-            wrapper.addView(card, LinearLayout.LayoutParams(MP, WC))
-            return wrapper
-        }
     }
 
     /* ------------------------------------------------------------------ */
@@ -632,7 +522,7 @@ class MainActivity : Activity() {
             setPadding(dp(14), dp(12), dp(10), dp(10))
         }
         val nameInfo = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        nameInfo.addView(text(rule.name, 16f, clr(R.color.text_main), bold = true))
+        nameInfo.addView(text(rule.name.ifBlank { "未命名规则" }, 16f, clr(R.color.text_main), bold = true))
         nameInfo.addView(
             text("重复 · ${rule.schedule.summary()}", 11.5f, clr(R.color.text_muted))
                 .apply { setPadding(0, dp(4), 0, 0) }

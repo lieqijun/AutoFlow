@@ -33,7 +33,10 @@ class AutomationService : Service() {
         const val ACTION_RUN_NOW = "com.lieqijun.autoflow.RUN_NOW"
 
         private const val NOTIFICATION_ID = 1
+
+        /** 有"只看状态"的规则时才用 5 秒采样，否则降到 30 秒兜底 */
         private const val POLL_INTERVAL_MS = 5000L
+        private const val IDLE_POLL_INTERVAL_MS = 30_000L
         private const val RULE_COOLDOWN_MS = 4_000L
     }
 
@@ -52,11 +55,28 @@ class AutomationService : Service() {
     @Volatile private var lastState: DeviceState? = null
     @Volatile private var evaluating = false
 
+    /**
+     * 当前兜底轮询间隔，由 evaluate() 按规则现状刷新。
+     * 不放到 tick 里每次现算，是为了避免每个 tick 都解析一遍规则 JSON。
+     */
+    @Volatile private var pollIntervalMs = IDLE_POLL_INTERVAL_MS
+
+    /** 定时类规则靠闹钟触发，兜底重排每 60 秒一次就够，不必每个 tick 都动 AlarmManager */
+    @Volatile private var lastAlarmSync = 0L
+
     private val tick = object : Runnable {
         override fun run() {
-            engineHandler.post { evaluate() }
-            engineHandler.postDelayed(this, POLL_INTERVAL_MS)
+            // tick 本身就跑在 engineHandler 上，同步执行评估，跑完再用最新间隔排下一次
+            evaluate()
+            engineHandler.postDelayed(this, pollIntervalMs)
         }
+    }
+
+    private fun syncAlarms(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastAlarmSync < 60_000L) return
+        lastAlarmSync = now
+        AlarmScheduler.reschedule(this)
     }
 
     private val stateReceiver = object : BroadcastReceiver() {
@@ -88,7 +108,10 @@ class AutomationService : Service() {
 
             ACTION_REFRESH -> {
                 syncForeground()
-                AlarmScheduler.reschedule(this)
+                syncAlarms(force = true)
+                // 规则变了，按新的采样需求立即重排兜底轮询
+                engineHandler.removeCallbacks(tick)
+                engineHandler.post(tick)
                 return START_STICKY
             }
 
@@ -105,7 +128,7 @@ class AutomationService : Service() {
         }
         engineHandler.removeCallbacks(tick)
         engineHandler.post(tick)
-        AlarmScheduler.reschedule(this)
+        syncAlarms(force = true)
         return START_STICKY
     }
 
@@ -131,13 +154,21 @@ class AutomationService : Service() {
         }
         evaluating = true
         try {
+            val rules = Store.loadRules(this).filter { it.enabled }
+            // 只有"触发器留空、纯看状态"的规则才需要高频采样；其余规则靠广播 + 闹钟触发
+            pollIntervalMs = if (rules.any { it.triggers.isEmpty() }) POLL_INTERVAL_MS else IDLE_POLL_INTERVAL_MS
+            // 没有规则用到 SSID 时不去读它（某些机型读 SSID 需要 fork 一次 root）
+            val needSsid = rules.any { rule ->
+                rule.triggers.any { it is Trigger.SsidConnected } ||
+                    rule.conditions.any { it is Condition.Ssid }
+            }
+
             val previousState = lastState
-            val state = DeviceStateProvider.current(this)
+            val state = DeviceStateProvider.current(this, needSsid)
             val events = TriggerDetector.detect(previousState, state)
             lastState = state
 
             val now = System.currentTimeMillis()
-            val rules = Store.loadRules(this).filter { it.enabled }
 
             for (rule in rules) {
                 // 重复方式挂在规则上：每天 / 指定星期 / 单次
@@ -161,25 +192,13 @@ class AutomationService : Service() {
                 if (now - last < RULE_COOLDOWN_MS) continue
                 lastRunAt[rule.id] = now
 
-                val triggerText = rule.triggers.joinToString(" 或 ") { it.summary() }
-                    .ifBlank { "状态检查" }
-                Store.addLog(
-                    this,
-                    LogEntry(
-                        ruleName = rule.name,
-                        message = "当$triggerText，条件成立，按顺序执行 ${rule.actions.size} 个动作"
-                    )
-                )
                 scope.launch { executeActions(rule) }
             }
         } catch (e: Exception) {
-            Store.addLog(
-                this,
-                LogEntry(ruleName = "系统", message = "规则检查异常：${e.message}", success = false)
-            )
+            // 不落盘日志：引擎异常不打断服务，下个 tick 继续
         } finally {
             evaluating = false
-            AlarmScheduler.reschedule(this)
+            syncAlarms()
         }
     }
 
@@ -187,25 +206,13 @@ class AutomationService : Service() {
     private suspend fun executeActions(rule: Rule) {
         actionMutex.withLock {
             for (action in rule.actions) {
-                val result = when (action) {
+                when (action) {
                     is Action.Wifi -> DeviceActions.setWifi(action.enable)
                     is Action.Data -> DeviceActions.setData(action.enable)
                     is Action.App -> DeviceActions.setApp(this, action.packageName, action.enable)
-                    is Action.Delay -> {
-                        delay(action.seconds.coerceIn(1, 3600) * 1000L)
-                        RootShell.Result(0, "已等待 ${action.seconds} 秒", "")
-                    }
+                    is Action.Delay -> delay(action.seconds.coerceIn(1, 3599) * 1000L)
                     is Action.Shell -> DeviceActions.run(action.command, action.useRoot)
                 }
-                val detail = result.output.take(160).replace('\n', ' ')
-                Store.addLog(
-                    this,
-                    LogEntry(
-                        ruleName = rule.name,
-                        message = "${action.summary()} → ${if (detail.isBlank()) "完成" else detail}",
-                        success = result.ok
-                    )
-                )
                 // 给系统一点时间让状态落地，下个动作才能读到新状态
                 if (action !is Action.Delay) delay(400)
             }
@@ -215,7 +222,7 @@ class AutomationService : Service() {
         // 单次规则跑完就自动停用，避免明天又跑一遍
         if (rule.schedule.isOnce) disableOnceRule(rule)
 
-        AlarmScheduler.reschedule(this)
+        syncAlarms(force = true)
         engineHandler.post { evaluate() }
     }
 
@@ -225,10 +232,6 @@ class AutomationService : Service() {
         if (!target.enabled) return
         target.enabled = false
         Store.saveRules(this, all)
-        Store.addLog(
-            this,
-            LogEntry(ruleName = rule.name, message = "单次规则已执行，自动停用")
-        )
     }
 
     private fun createNotificationChannel() {
@@ -249,10 +252,7 @@ class AutomationService : Service() {
         try {
             startForeground(NOTIFICATION_ID, buildNotification())
         } catch (e: Exception) {
-            Store.addLog(
-                this,
-                LogEntry(ruleName = "系统", message = "前台服务启动失败：${e.message}", success = false)
-            )
+            // 前台服务启动失败（如被限制后台启动），静默重试交给系统，不落盘日志
         }
     }
 

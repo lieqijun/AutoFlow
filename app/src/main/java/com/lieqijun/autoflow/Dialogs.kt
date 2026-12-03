@@ -1,8 +1,7 @@
 package com.lieqijun.autoflow
 
 import android.app.AlertDialog
-import android.app.DatePickerDialog
-import android.app.TimePickerDialog
+import android.content.DialogInterface
 import android.content.res.ColorStateList
 import android.text.InputType
 import android.util.TypedValue
@@ -15,7 +14,6 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
-import java.util.Calendar
 import java.util.Locale
 
 /* ------------------------------------------------------------------ */
@@ -76,6 +74,31 @@ internal fun MainActivity.radio(
 /* 时间点：三个滑动选择器（时 0-23 / 分 0-59 / 秒 0-59）                 */
 /* ------------------------------------------------------------------ */
 
+/** 一列滑动选择器，0-59 之类的小范围默认可以上下循环 */
+internal fun pickerColumn(
+    act: MainActivity,
+    label: String,
+    range: IntRange,
+    value: Int,
+    onChange: (Int) -> Unit
+): View {
+    val col = LinearLayout(act).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+    }
+    col.addView(act.text(label, 11f, act.clr(R.color.text_hint)).apply { gravity = Gravity.CENTER })
+    val picker = NumberPicker(act).apply {
+        minValue = range.first
+        maxValue = range.last
+        this.value = value.coerceIn(range.first, range.last)
+        wrapSelectorWheel = true
+        setFormatter { String.format(Locale.US, "%02d", it) }
+        setOnValueChangedListener { _, _, newValue -> onChange(newValue) }
+    }
+    col.addView(picker, LinearLayout.LayoutParams(act.dp(84), act.dp(160)))
+    return col
+}
+
 internal class TimePointDialog(
     private val act: MainActivity,
     private val title: String,
@@ -93,9 +116,9 @@ internal class TimePointDialog(
             gravity = Gravity.CENTER
             setPadding(act.dp(8), act.dp(4), act.dp(8), 0)
         }
-        row.addView(column("时", 0..23, hour) { hour = it })
-        row.addView(column("分", 0..59, minute) { minute = it })
-        row.addView(column("秒", 0..59, second) { second = it })
+        row.addView(pickerColumn(act, "时", 0..23, hour) { hour = it })
+        row.addView(pickerColumn(act, "分", 0..59, minute) { minute = it })
+        row.addView(pickerColumn(act, "秒", 0..59, second) { second = it })
 
         AlertDialog.Builder(act)
             .setTitle(title)
@@ -103,24 +126,6 @@ internal class TimePointDialog(
             .setPositiveButton("确定") { _, _ -> onResult(joinTime(hour, minute, second)) }
             .setNegativeButton("取消", null)
             .show()
-    }
-
-    private fun column(label: String, range: IntRange, value: Int, onChange: (Int) -> Unit): View {
-        val col = LinearLayout(act).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-        }
-        col.addView(act.text(label, 11f, act.clr(R.color.text_hint)).apply { gravity = Gravity.CENTER })
-        val picker = NumberPicker(act).apply {
-            minValue = range.first
-            maxValue = range.last
-            this.value = value
-            wrapSelectorWheel = true
-            setFormatter { String.format(Locale.US, "%02d", it) }
-            setOnValueChangedListener { _, _, newValue -> onChange(newValue) }
-        }
-        col.addView(picker, LinearLayout.LayoutParams(act.dp(84), act.dp(160)))
-        return col
     }
 }
 
@@ -297,7 +302,8 @@ internal class DelayDialog(
     initial: Int,
     private val onResult: (Int) -> Unit
 ) {
-    private var seconds = initial.coerceIn(1, 300)
+    private var minutes = initial.coerceIn(0, 3599) / 60
+    private var seconds = initial.coerceIn(0, 3599) % 60
 
     fun show() {
         val row = LinearLayout(act).apply {
@@ -305,22 +311,28 @@ internal class DelayDialog(
             gravity = Gravity.CENTER
             setPadding(act.dp(8), act.dp(8), act.dp(8), 0)
         }
-        val picker = NumberPicker(act).apply {
-            minValue = 1
-            maxValue = 300
-            value = seconds
-            wrapSelectorWheel = false
-            setOnValueChangedListener { _, _, newValue -> seconds = newValue }
-        }
-        row.addView(picker, LinearLayout.LayoutParams(act.dp(90), act.dp(160)))
-        row.addView(act.text("秒", 13f, act.clr(R.color.text_main)))
+        // 两列 0-59，可以上下循环；合计上限 59 分 59 秒
+        row.addView(pickerColumn(act, "分", 0..59, minutes) { minutes = it })
+        row.addView(pickerColumn(act, "秒", 0..59, seconds) { seconds = it })
 
-        AlertDialog.Builder(act)
+        val dialog = AlertDialog.Builder(act)
             .setTitle("延时")
             .setView(row)
-            .setPositiveButton("确定") { _, _ -> onResult(seconds) }
+            .setPositiveButton("确定", null)
             .setNegativeButton("取消", null)
-            .show()
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+                val total = minutes * 60 + seconds
+                if (total <= 0) {
+                    act.toast("延时至少 1 秒")
+                } else {
+                    onResult(total)
+                    dialog.dismiss()
+                }
+            }
+        }
+        dialog.show()
     }
 }
 
@@ -376,12 +388,9 @@ internal class ScheduleDialog(
 ) {
     private var mode = if (initial.isOnce) "once" else "daily"
     private val dayPicker = DayPicker(act, initial.days.toSet())
-    private var onceAt: Long = if (initial.onceAt > 0L) initial.onceAt else defaultOnce()
 
     private lateinit var dayBlock: LinearLayout
     private lateinit var onceBlock: LinearLayout
-    private lateinit var dateText: TextView
-    private lateinit var timeText: TextView
 
     fun show() {
         val body = act.body()
@@ -396,20 +405,19 @@ internal class ScheduleDialog(
         }
         body.addView(dayBlock, LinearLayout.LayoutParams(MP, WC))
 
+        // 单次不需要设定时间：任意触发命中后跑一次，跑完自动关闭规则
         onceBlock = act.body().apply {
-            dateText = act.linkText("", act.clr(R.color.accent), 15f) { pickDate() }
-            timeText = act.linkText("", act.clr(R.color.accent), 15f) { pickTime() }
-            addView(act.label("执行时间"))
-            addView(dateText)
-            addView(timeText)
             addView(
-                act.text("到点后生效，执行一次即自动停用。", 11f, act.clr(R.color.text_hint))
-                    .apply { setPadding(0, act.dp(6), 0, 0) }
+                act.text(
+                    "不限定时间：任意触发命中后执行一次，随后规则自动关闭。",
+                    12f,
+                    act.clr(R.color.text_muted),
+                    lineSpacingDp = 4
+                ).apply { setPadding(0, act.dp(8), 0, 0) }
             )
         }
         body.addView(onceBlock, LinearLayout.LayoutParams(MP, WC))
 
-        paintOnce()
         refresh()
 
         AlertDialog.Builder(act)
@@ -419,8 +427,7 @@ internal class ScheduleDialog(
                 onResult(
                     Schedule(
                         mode = mode,
-                        days = if (mode == "once") emptyList() else dayPicker.values(),
-                        onceAt = if (mode == "once") onceAt else 0L
+                        days = if (mode == "once") emptyList() else dayPicker.values()
                     )
                 )
             }
@@ -433,57 +440,6 @@ internal class ScheduleDialog(
         dayBlock.visibility = if (mode == "once") View.GONE else View.VISIBLE
         onceBlock.visibility = if (mode == "once") View.VISIBLE else View.GONE
     }
-
-    private fun paintOnce() {
-        val calendar = Calendar.getInstance().apply { timeInMillis = onceAt }
-        dateText.text = String.format(
-            Locale.US, "%04d-%02d-%02d",
-            calendar.get(Calendar.YEAR), calendar.get(Calendar.MONTH) + 1, calendar.get(Calendar.DAY_OF_MONTH)
-        )
-        timeText.text = String.format(
-            Locale.US, "%02d:%02d",
-            calendar.get(Calendar.HOUR_OF_DAY), calendar.get(Calendar.MINUTE)
-        )
-    }
-
-    private fun pickDate() {
-        val calendar = Calendar.getInstance().apply { timeInMillis = onceAt }
-        DatePickerDialog(
-            act,
-            { _, year, month, day ->
-                calendar.set(year, month, day)
-                onceAt = calendar.timeInMillis
-                paintOnce()
-            },
-            calendar.get(Calendar.YEAR),
-            calendar.get(Calendar.MONTH),
-            calendar.get(Calendar.DAY_OF_MONTH)
-        ).show()
-    }
-
-    private fun pickTime() {
-        val calendar = Calendar.getInstance().apply { timeInMillis = onceAt }
-        TimePickerDialog(
-            act,
-            { _, hour, minute ->
-                calendar.set(Calendar.HOUR_OF_DAY, hour)
-                calendar.set(Calendar.MINUTE, minute)
-                calendar.set(Calendar.SECOND, 0)
-                onceAt = calendar.timeInMillis
-                paintOnce()
-            },
-            calendar.get(Calendar.HOUR_OF_DAY),
-            calendar.get(Calendar.MINUTE),
-            true
-        ).show()
-    }
-
-    private fun defaultOnce(): Long = Calendar.getInstance().apply {
-        add(Calendar.HOUR_OF_DAY, 1)
-        set(Calendar.MINUTE, 0)
-        set(Calendar.SECOND, 0)
-        set(Calendar.MILLISECOND, 0)
-    }.timeInMillis
 }
 
 /* ------------------------------------------------------------------ */

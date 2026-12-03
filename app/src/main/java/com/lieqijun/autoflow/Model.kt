@@ -6,17 +6,16 @@ import java.util.UUID
  * 规则的重复方式，对整条规则生效（而不是挂在某个触发/条件上）。
  *
  * - mode = "daily"：每天，或只在你勾选的星期生效（days 为空表示每天）
- * - mode = "once" ：到 onceAt 之后生效，执行一次后规则自动停用
+ * - mode = "once" ：不限定时间，任意触发命中后执行一次，随后规则自动停用
  */
 data class Schedule(
     val mode: String = "daily",
-    val days: List<Int> = emptyList(),
-    val onceAt: Long = 0L
+    val days: List<Int> = emptyList()
 ) {
     val isOnce: Boolean get() = mode == "once"
 
     fun summary(): String = when {
-        isOnce -> "单次 " + formatDateTime(onceAt)
+        isOnce -> "单次"
         days.isEmpty() -> "每天"
         else -> days.sorted().joinToString("、") { "周" + DAY_NAMES[it - 1] }
     }
@@ -42,7 +41,7 @@ sealed class Trigger {
         is DataConnected -> "移动数据已连接"
         is DataDisconnected -> "移动数据已断开"
         is SsidConnected -> "连接到 SSID：$ssid"
-        is TimeAt -> "每天 $time"
+        is TimeAt -> "定时 $time"
     }
 }
 
@@ -65,7 +64,7 @@ sealed class Action {
     /** 应用开关：enable = true 打开应用，false 关闭（强制停止）应用 */
     data class App(val packageName: String = "", val enable: Boolean = true) : Action()
 
-    /** 延时，用于动作之间的间隔 */
+    /** 延时，用于动作之间的间隔，最长 59 分 59 秒 */
     data class Delay(val seconds: Int = 3) : Action()
 
     data class Shell(val command: String, val useRoot: Boolean = true) : Action()
@@ -73,19 +72,12 @@ sealed class Action {
 
 data class Rule(
     val id: String = UUID.randomUUID().toString(),
-    var name: String = "新规则",
+    var name: String = "",
     var enabled: Boolean = true,
     var schedule: Schedule = Schedule(),
     val triggers: MutableList<Trigger> = mutableListOf(),
     val conditions: MutableList<Condition> = mutableListOf(),
     val actions: MutableList<Action> = mutableListOf()
-)
-
-data class LogEntry(
-    val time: Long = System.currentTimeMillis(),
-    val ruleName: String = "",
-    val message: String = "",
-    val success: Boolean = true
 )
 
 data class DeviceState(
@@ -110,8 +102,20 @@ fun Action.summary(): String = when (this) {
         val name = packageName.ifBlank { "（未选择）" }
         if (enable) "打开应用：$name" else "关闭应用：$name"
     }
-    is Action.Delay -> "延时 $seconds 秒"
+    is Action.Delay -> "延时 " + delayText(seconds)
     is Action.Shell -> "Shell：${command.take(40)}${if (command.length > 40) "…" else ""}"
+}
+
+/** 把总秒数写成「1 分 05 秒」这种形式 */
+fun delayText(totalSeconds: Int): String {
+    val safe = totalSeconds.coerceAtLeast(0)
+    val minutes = safe / 60
+    val seconds = safe % 60
+    return when {
+        minutes > 0 && seconds > 0 -> "$minutes 分 ${seconds.toString().padStart(2, '0')} 秒"
+        minutes > 0 -> "$minutes 分"
+        else -> "$seconds 秒"
+    }
 }
 
 /** 列表页的一句话摘要：重复 · 当 … → 就 … */

@@ -83,13 +83,11 @@ class RuleEngineTest {
     }
 
     @Test
-    fun `once schedule becomes active at its time and stays active`() {
-        val base = at(10, 0)
-        val schedule = Schedule(mode = "once", onceAt = base)
-        assertFalse(RuleEngine.scheduleActive(schedule, base - 1))
-        assertTrue(RuleEngine.scheduleActive(schedule, base))
-        // 单次规则执行后由服务停用，这里不再用时间窗限制
-        assertTrue(RuleEngine.scheduleActive(schedule, base + 3_600_000L))
+    fun `once schedule is active regardless of time`() {
+        val schedule = Schedule(mode = "once")
+        // 单次不绑定时间：第一次命中的触发就执行，执行后由服务停用
+        assertTrue(RuleEngine.scheduleActive(schedule, at(0, 0)))
+        assertTrue(RuleEngine.scheduleActive(schedule, at(23, 59)))
     }
 
     /* ---------------------------- 条件求值 ------------------------------ */
@@ -213,18 +211,23 @@ class RuleEngineTest {
     }
 
     @Test
-    fun `next fire time handles once rules and empty rules`() {
-        val onceAt = at(23, 30)
+    fun `next fire time skips rules without time triggers`() {
+        // 单次但仍然带定时触发：需要照常排闹钟
         val onceRule = Rule(
             name = "once",
-            schedule = Schedule(mode = "once", onceAt = onceAt),
+            schedule = Schedule(mode = "once"),
+            triggers = mutableListOf(Trigger.TimeAt("08:00:00")),
             actions = mutableListOf()
         )
-        assertEquals(onceAt, RuleEngine.nextFireAt(listOf(onceRule), at(12, 0)))
-        assertNull(RuleEngine.nextFireAt(listOf(onceRule), onceAt + 1))
+        val next = RuleEngine.nextFireAt(listOf(onceRule), at(12, 0))
+        assertNotNull(next)
+        assertEquals(8, Calendar.getInstance().apply { timeInMillis = next!! }.get(Calendar.HOUR_OF_DAY))
 
+        // 纯事件触发、完全没有触发器的规则都不需要闹钟
         val eventRule = Rule(name = "e", triggers = mutableListOf(Trigger.WifiDisconnected))
         assertNull(RuleEngine.nextFireAt(listOf(eventRule), at(12, 0)))
+        val emptyRule = Rule(name = "empty")
+        assertNull(RuleEngine.nextFireAt(listOf(emptyRule), at(12, 0)))
     }
 
     /* ---------------------------- 时间解析 ------------------------------ */

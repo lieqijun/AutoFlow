@@ -77,12 +77,12 @@ internal class EditorPage(
             setPadding(act.dp(16), 0, act.dp(16), act.dp(8))
         }
 
-        nameInput = act.input("规则名称", initial.name).apply {
+        nameInput = act.input("规则名称（可留空）", initial.name).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
         }
         form.addView(nameInput, LinearLayout.LayoutParams(MP, WC))
 
-        /* 启用 + 重复 */
+        /* 启用 */
         val metaCard = act.cardBox()
         val enableRow = LinearLayout(act).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -99,27 +99,6 @@ internal class EditorPage(
             }
         )
         metaCard.addView(enableRow)
-
-        metaCard.addView(act.vspace(10))
-        val scheduleRow = LinearLayout(act).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        scheduleRow.addView(
-            act.text("重复", 13f, act.clr(R.color.text_main)),
-            LinearLayout.LayoutParams(0, WC, 1f)
-        )
-        scheduleValue = act.text(schedule.summary(), 13f, act.clr(R.color.accent))
-        scheduleRow.addView(scheduleValue)
-        scheduleRow.addView(
-            act.linkText("修改", act.clr(R.color.accent), 13f) { editSchedule() },
-            LinearLayout.LayoutParams(WC, WC)
-        )
-        metaCard.addView(scheduleRow)
-        metaCard.addView(
-            act.text("对整条规则生效：每天、指定星期，或只执行一次。", 11f, act.clr(R.color.text_hint))
-                .apply { setPadding(0, act.dp(4), 0, 0) }
-        )
         form.addView(metaCard, LinearLayout.LayoutParams(MP, WC).apply { topMargin = act.dp(10) })
 
         /* 触发事件 */
@@ -136,7 +115,7 @@ internal class EditorPage(
                     "数据连接" to { addTrigger(Trigger.DataConnected) },
                     "数据断开" to { addTrigger(Trigger.DataDisconnected) },
                     "指定 SSID" to { newSsidTrigger() },
-                    "每天到点" to { newTimeTrigger() }
+                    "定时" to { newTimeTrigger() }
                 )
             ),
             LinearLayout.LayoutParams(MP, WC)
@@ -182,6 +161,23 @@ internal class EditorPage(
             ),
             LinearLayout.LayoutParams(MP, WC)
         )
+
+        /* 重复：对整条规则生效，单独一块放在执行下面 */
+        form.addView(sectionTitle("重复", R.color.text_main))
+        form.addView(hintText("对整条规则生效：每天、指定星期，或只执行一次。"))
+        val repeatCard = act.cardBox()
+        val scheduleRow = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        scheduleValue = act.text(schedule.summary(), 13f, act.clr(R.color.text_main))
+        scheduleRow.addView(scheduleValue, LinearLayout.LayoutParams(0, WC, 1f))
+        scheduleRow.addView(
+            act.linkText("修改", act.clr(R.color.accent), 13f) { editSchedule() },
+            LinearLayout.LayoutParams(WC, WC)
+        )
+        repeatCard.addView(scheduleRow)
+        form.addView(repeatCard, LinearLayout.LayoutParams(MP, WC).apply { topMargin = act.dp(8) })
 
         form.addView(act.vspace(12))
         return form
@@ -246,7 +242,7 @@ internal class EditorPage(
     }
 
     private fun newTimeTrigger() {
-        TimePointDialog(act, "每天几点触发", "08:00:00") { time ->
+        TimePointDialog(act, "定时触发时间", "08:00:00") { time ->
             addTrigger(Trigger.TimeAt(time))
         }.show()
     }
@@ -290,7 +286,7 @@ internal class EditorPage(
                 renderAll()
             }.show()
 
-            is Trigger.TimeAt -> TimePointDialog(act, "每天几点触发", current.time) { time ->
+            is Trigger.TimeAt -> TimePointDialog(act, "定时触发时间", current.time) { time ->
                 triggers[index] = Trigger.TimeAt(time)
                 renderAll()
             }.show()
@@ -440,7 +436,7 @@ internal class EditorPage(
         onSave(
             Rule(
                 id = initial.id,
-                name = nameInput.text.toString().trim().ifBlank { "新规则" },
+                name = nameInput.text.toString().trim().ifBlank { "未命名规则" },
                 enabled = enabled,
                 schedule = schedule,
                 triggers = triggers.toMutableList(),

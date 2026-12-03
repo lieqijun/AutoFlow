@@ -15,9 +15,6 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Space
 import android.widget.TextView
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 internal const val MP = ViewGroup.LayoutParams.MATCH_PARENT
 internal const val WC = ViewGroup.LayoutParams.WRAP_CONTENT
@@ -135,15 +132,3 @@ internal fun Context.input(
 internal fun Context.label(value: String): TextView = text(value, 12f, clr(R.color.text_muted)).apply {
     setPadding(0, dp(8), 0, dp(2))
 }
-
-internal fun formatDateTime(time: Long): String =
-    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(time))
-
-internal fun parseDateTime(text: String): Long = try {
-    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).parse(text)?.time ?: 0L
-} catch (e: Exception) {
-    0L
-}
-
-internal fun formatTime(time: Long): String =
-    SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(Date(time))

@@ -7,15 +7,12 @@ import org.json.JSONObject
 object Store {
     private const val PREF_NAME = "autoflow_prefs"
     private const val KEY_RULES = "rules_json"
-    private const val KEY_LOGS = "logs_json"
     private const val KEY_MASTER = "master_enabled"
     private const val KEY_BATTERY_ASKED = "battery_asked"
     private const val KEY_BOOT_AUTO = "boot_auto_start"
     private const val KEY_KEEP_ALIVE = "keep_alive_notification"
-    private const val MAX_LOGS = 300
 
-    // 服务端协程与 UI 线程会并发写日志/规则，统一加锁避免丢写
-    private val logLock = Any()
+    // 服务端协程与 UI 线程会并发写规则，统一加锁避免丢写
     private val ruleLock = Any()
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -57,43 +54,13 @@ object Store {
         }
     }
 
-    fun loadLogs(ctx: Context): MutableList<LogEntry> {
-        val raw = prefs(ctx).getString(KEY_LOGS, null) ?: return mutableListOf()
-        return try {
-            val arr = JSONArray(raw)
-            val result = mutableListOf<LogEntry>()
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                result.add(
-                    LogEntry(
-                        time = o.optLong("time", System.currentTimeMillis()),
-                        ruleName = o.optString("rule", ""),
-                        message = o.optString("message", ""),
-                        success = o.optBoolean("success", true)
-                    )
-                )
-            }
-            result
-        } catch (e: Exception) {
-            mutableListOf()
-        }
-    }
-
-    fun addLog(ctx: Context, entry: LogEntry) {
-        synchronized(logLock) {
-            val list = loadLogs(ctx)
-            list.add(0, entry)
-            saveLogs(ctx, list.take(MAX_LOGS))
-        }
-    }
-
-    fun clearLogs(ctx: Context) {
-        synchronized(logLock) {
-            prefs(ctx).edit().putString(KEY_LOGS, JSONArray().toString()).apply()
-        }
-    }
-
     fun masterEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_MASTER, true)
+
+    /** 旧版本会把每次执行的日志写进这里，现在不再记录，顺手清掉残留数据 */
+    fun clearLegacyLogs(ctx: Context) {
+        val p = prefs(ctx)
+        if (p.contains("logs_json")) p.edit().remove("logs_json").apply()
+    }
 
     fun setMasterEnabled(ctx: Context, enabled: Boolean) {
         prefs(ctx).edit().putBoolean(KEY_MASTER, enabled).apply()
@@ -131,19 +98,6 @@ object Store {
         return result.size
     }
 
-    private fun saveLogs(ctx: Context, logs: List<LogEntry>) {
-        val arr = JSONArray()
-        logs.forEach { entry ->
-            val o = JSONObject()
-            o.put("time", entry.time)
-            o.put("rule", entry.ruleName)
-            o.put("message", entry.message)
-            o.put("success", entry.success)
-            arr.put(o)
-        }
-        prefs(ctx).edit().putString(KEY_LOGS, arr.toString()).apply()
-    }
-
     private fun writeRule(rule: Rule): JSONObject = JSONObject().apply {
         put("id", rule.id)
         put("name", rule.name)
@@ -162,7 +116,6 @@ object Store {
 
     private fun writeSchedule(schedule: Schedule): JSONObject = JSONObject().apply {
         put("mode", schedule.mode)
-        put("onceAt", schedule.onceAt)
         val days = JSONArray()
         schedule.days.forEach { days.put(it) }
         put("days", days)
@@ -172,27 +125,23 @@ object Store {
         val daysArr = o.optJSONArray("days") ?: JSONArray()
         return Schedule(
             mode = o.optString("mode", "daily"),
-            days = (0 until daysArr.length()).map { daysArr.optInt(it) },
-            onceAt = o.optLong("onceAt", 0L)
+            days = (0 until daysArr.length()).map { daysArr.optInt(it) }
         )
     }
 
     private fun parseRule(o: JSONObject): Rule {
         val rule = Rule(
             id = o.optString("id", java.util.UUID.randomUUID().toString()),
-            name = o.optString("name", "新规则"),
+            name = o.optString("name", ""),
             enabled = o.optBoolean("enabled", true),
             schedule = o.optJSONObject("schedule")?.let { parseSchedule(it) } ?: Schedule()
         )
         val triggers = o.optJSONArray("triggers") ?: JSONArray()
         for (i in 0 until triggers.length()) {
             val item = triggers.getJSONObject(i)
-            // 兼容旧版：单次定时以前存在触发里，现在提到规则级的 schedule
+            // 兼容旧版：单次定时以前存在触发里（带 onceAt），现在单次只表示"执行一次后停用"
             if (item.optString("type") == "time_at" && item.optString("mode") == "once") {
-                val at = item.optLong("at", 0L)
-                if (at > 0L && o.optJSONObject("schedule") == null) {
-                    rule.schedule = Schedule(mode = "once", onceAt = at)
-                }
+                rule.schedule = Schedule(mode = "once")
             }
             parseTrigger(item)?.let { rule.triggers.add(it) }
         }
@@ -318,7 +267,7 @@ object Store {
         // 旧版叫 launch_app，等价于"打开应用"
         "app" -> Action.App(o.optString("package", ""), o.optBoolean("enable", true))
         "launch_app" -> Action.App(o.optString("package", ""), true)
-        "delay" -> Action.Delay(o.optInt("seconds", 3).coerceIn(1, 3600))
+        "delay" -> Action.Delay(o.optInt("seconds", 3).coerceIn(1, 3599))
         "shell" -> Action.Shell(o.optString("command", ""), o.optBoolean("root", true))
         else -> null
     }
