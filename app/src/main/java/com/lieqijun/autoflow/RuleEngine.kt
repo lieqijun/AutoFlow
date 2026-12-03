@@ -18,6 +18,14 @@ object TriggerDetector {
 }
 
 object RuleEngine {
+
+    /** 规则是否在本次评估中"有资格"运行（重复方式：每天/星期/单次） */
+    fun scheduleActive(schedule: Schedule, now: Long): Boolean = when {
+        schedule.isOnce -> schedule.onceAt > 0L && now >= schedule.onceAt && now < schedule.onceAt + 60_000L
+        schedule.days.isEmpty() -> true
+        else -> weekdayOf(now) in schedule.days
+    }
+
     fun shouldEvaluate(
         rule: Rule,
         events: List<Trigger>,
@@ -41,24 +49,21 @@ object RuleEngine {
         val from = previous?.now ?: return false
         val to = current.now
         if (from >= to) return false
-        if (trigger.mode == "once") {
-            return trigger.at > from && trigger.at <= to
-        }
-        val minuteOfDay = parseMinute(trigger.time) ?: return false
+        val secondOfDay = parseSecondOfDay(trigger.time) ?: return false
         val calendar = Calendar.getInstance().apply { timeInMillis = to }
         for (offset in -1..0) {
-            val target = targetAt(calendar, offset, minuteOfDay)
+            val target = targetAt(calendar, offset, secondOfDay)
             if (target > from && target <= to) return true
         }
         return false
     }
 
-    private fun targetAt(base: Calendar, dayOffset: Int, minuteOfDay: Int): Long {
+    private fun targetAt(base: Calendar, dayOffset: Int, secondOfDay: Int): Long {
         val calendar = base.clone() as Calendar
         calendar.add(Calendar.DAY_OF_YEAR, dayOffset)
-        calendar.set(Calendar.HOUR_OF_DAY, minuteOfDay / 60)
-        calendar.set(Calendar.MINUTE, minuteOfDay % 60)
-        calendar.set(Calendar.SECOND, 0)
+        calendar.set(Calendar.HOUR_OF_DAY, secondOfDay / 3600)
+        calendar.set(Calendar.MINUTE, secondOfDay % 3600 / 60)
+        calendar.set(Calendar.SECOND, secondOfDay % 60)
         calendar.set(Calendar.MILLISECOND, 0)
         return calendar.timeInMillis
     }
@@ -80,38 +85,82 @@ object RuleEngine {
     }
 
     private fun timeSatisfied(condition: Condition.Time, now: Long): Boolean {
-        if (condition.mode == "once") {
-            val end = condition.onceAt + condition.onceDurationMinutes.coerceAtLeast(1) * 60_000L
-            return now in condition.onceAt until end
+        val start = parseSecondOfDay(condition.start) ?: return false
+        val end = parseSecondOfDay(condition.end) ?: return false
+        val current = secondOfDay(now)
+        return if (end >= start) {
+            current in start..end
+        } else {
+            // 跨零点区间，例如 22:00:00–06:00:00
+            current >= start || current <= end
         }
-
-        val start = parseMinute(condition.start) ?: return false
-        val end = parseMinute(condition.end) ?: return false
-
-        val calendar = Calendar.getInstance().apply { timeInMillis = now }
-        val nowMinute = calendar.get(Calendar.HOUR_OF_DAY) * 60 + calendar.get(Calendar.MINUTE)
-
-        // dayOffset 用于跨零点区间：00:30 落在 22:00–06:00 区间时，归属前一天
-        val dayOffset = when {
-            end >= start -> if (nowMinute in start..end) 0 else return false
-            nowMinute >= start -> 0
-            nowMinute <= end -> -1
-            else -> return false
-        }
-        if (condition.days.isEmpty()) return true
-
-        val dayCalendar = (calendar.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, dayOffset) }
-        val rawDay = dayCalendar.get(Calendar.DAY_OF_WEEK)
-        val mappedDay = if (rawDay == Calendar.SUNDAY) 7 else rawDay - 1
-        return mappedDay in condition.days
     }
 
-    internal fun parseMinute(value: String): Int? {
+    /**
+     * 下一次需要"到点触发"的时间戳：取所有启用的定时触发与单次规则里最近的一个。
+     * 没有定时类规则时返回 null，服务会取消闹钟，只靠系统事件与兜底轮询。
+     */
+    fun nextFireAt(rules: List<Rule>, after: Long): Long? {
+        var best: Long? = null
+        fun consider(candidate: Long?) {
+            if (candidate == null) return
+            val current = best
+            if (current == null || candidate < current) best = candidate
+        }
+
+        for (rule in rules) {
+            if (!rule.enabled) continue
+            if (rule.schedule.isOnce) {
+                if (rule.schedule.onceAt > after) consider(rule.schedule.onceAt)
+                continue
+            }
+            for (trigger in rule.triggers) {
+                if (trigger !is Trigger.TimeAt) continue
+                val secondOfDay = parseSecondOfDay(trigger.time) ?: continue
+                consider(nextDailyTime(rule.schedule, secondOfDay, after))
+            }
+        }
+        return best
+    }
+
+    private fun nextDailyTime(schedule: Schedule, secondOfDay: Int, after: Long): Long? {
+        val base = Calendar.getInstance().apply { timeInMillis = after }
+        base.set(Calendar.HOUR_OF_DAY, secondOfDay / 3600)
+        base.set(Calendar.MINUTE, secondOfDay % 3600 / 60)
+        base.set(Calendar.SECOND, secondOfDay % 60)
+        base.set(Calendar.MILLISECOND, 0)
+        if (base.timeInMillis <= after) base.add(Calendar.DAY_OF_YEAR, 1)
+
+        repeat(8) {
+            if (schedule.days.isEmpty() || weekdayOf(base.timeInMillis) in schedule.days) {
+                return base.timeInMillis
+            }
+            base.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        return null
+    }
+
+    /** 1 = 周一 … 7 = 周日 */
+    fun weekdayOf(timestamp: Long): Int {
+        val raw = Calendar.getInstance().apply { timeInMillis = timestamp }.get(Calendar.DAY_OF_WEEK)
+        return if (raw == Calendar.SUNDAY) 7 else raw - 1
+    }
+
+    private fun secondOfDay(timestamp: Long): Int {
+        val calendar = Calendar.getInstance().apply { timeInMillis = timestamp }
+        return calendar.get(Calendar.HOUR_OF_DAY) * 3600 +
+            calendar.get(Calendar.MINUTE) * 60 +
+            calendar.get(Calendar.SECOND)
+    }
+
+    /** 解析 HH:mm 或 HH:mm:ss，返回当天第几秒 */
+    fun parseSecondOfDay(value: String): Int? {
         val parts = value.trim().split(":")
-        if (parts.size != 2) return null
+        if (parts.size !in 2..3) return null
         val hour = parts[0].toIntOrNull() ?: return null
         val minute = parts[1].toIntOrNull() ?: return null
-        if (hour !in 0..23 || minute !in 0..59) return null
-        return hour * 60 + minute
+        val second = if (parts.size == 3) parts[2].toIntOrNull() ?: return null else 0
+        if (hour !in 0..23 || minute !in 0..59 || second !in 0..59) return null
+        return hour * 3600 + minute * 60 + second
     }
 }

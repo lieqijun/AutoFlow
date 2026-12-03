@@ -11,11 +11,13 @@
 
 ## 功能
 
-- **触发器（当）**：Wi-Fi 连接 / 断开、移动数据连接 / 断开、连接到指定 SSID、单点定时
-- **条件（如果）**：Wi-Fi 状态、SSID（是 / 不是）、移动数据开关、时间段（支持星期与跨零点）
-- **动作（就）**：Wi-Fi 开关、移动数据开关、打开指定应用、Shell 命令（可选 Root）
-- **常驻监听**：前台服务 + 开机自启 + 电池优化白名单引导
+- **触发器（当）**：Wi-Fi 连接 / 断开、移动数据连接 / 断开、连接到指定 SSID、每天到点（时:分:秒）
+- **条件（如果）**：Wi-Fi 状态、SSID（是 / 不是）、移动数据开关、时间段（支持跨零点，精确到秒）
+- **动作（就）**：Wi-Fi 开关、移动数据开关、应用开关（打开 / 强制关闭）、延时、Shell 命令（可选 Root），严格按列表顺序执行
+- **重复**：挂在规则上，默认每天，可选生效星期或单次（单次执行后自动停用）
+- **常驻监听**：系统广播触发 + 定时规则用系统闹钟精确触发 + 开机自启 + 电池优化白名单引导
 - **规则管理**：启停、编辑、删除、导入 / 导出 JSON、运行日志
+- **界面**：跟随系统深浅色，支持左边缘侧滑返回
 
 > 网络开关和 Shell 动作依赖 **root（su）**。没有 root 时应用可以正常运行与记录日志，但开关类动作会失败。
 
@@ -100,16 +102,19 @@ CI 会用 `TZ=Asia/Shanghai` 算好这两个值再通过 `APP_VERSION_NAME` / `A
 
 ```
 app/src/main/java/com/lieqijun/autoflow/
-├── Model.kt              规则模型（Trigger / Condition / Action）
-├── Store.kt              SharedPreferences 持久化 + JSON 序列化
-├── RuleEngine.kt         触发检测与条件求值（纯逻辑，有单测）
+├── Model.kt              规则模型（Schedule / Trigger / Condition / Action）
+├── Store.kt              SharedPreferences 持久化 + JSON 序列化（兼容旧版数据）
+├── RuleEngine.kt         触发检测、条件求值、重复判断、下一次到点时间（纯逻辑，有单测）
 ├── DeviceStateProvider.kt 设备状态采集（带缓存，避免频繁 fork）
-├── DeviceActions.kt      动作执行
+├── DeviceActions.kt      动作执行（含应用开关）
 ├── RootShell.kt          su / sh 命令执行封装
-├── AutomationService.kt  前台服务与轮询引擎
+├── AutomationService.kt  前台服务与执行引擎（动作串行 + 冷却）
+├── AlarmScheduler.kt     定时规则的精确闹钟 + 到点广播
+├── DeviceCatalog.kt      已保存 Wi-Fi / 已安装应用列表
 ├── BootReceiver.kt       开机自启
-├── MainActivity.kt       主界面（规则列表 / 设置 / 日志 / 规则明细）
-├── EditorPage.kt         规则编辑器与三类配置对话框
+├── MainActivity.kt       主界面（规则列表 / 设置 / 日志 / 规则明细 / 侧滑返回）
+├── EditorPage.kt         规则编辑器（一指点选 + 已选项列表）
+├── Dialogs.kt            选择弹窗（滑动时间、SSID、应用、延时、Shell、重复）
 └── UiKit.kt              视图构建工具（dp、圆角背景、按钮、输入框等）
 app/src/main/res/values/        浅色配色与主题
 app/src/main/res/values-night/  深色配色与主题（跟随系统）
@@ -127,6 +132,7 @@ app/src/test/...          规则引擎单元测试
 | `FOREGROUND_SERVICE(_SPECIAL_USE)` | 常驻监听 |
 | `POST_NOTIFICATIONS` | 前台服务通知（Android 13+） |
 | `RECEIVE_BOOT_COMPLETED` | 开机自启 |
+| `SCHEDULE_EXACT_ALARM` | 定时规则到点精确触发（Android 12+ 未授权时自动退化为非精确闹钟） |
 
 ## License
 

@@ -25,8 +25,13 @@ object Store {
             name = "Wi-Fi 断开自动开数据",
             enabled = true,
             triggers = mutableListOf(Trigger.WifiDisconnected),
-            conditions = mutableListOf(Condition.Time("daily", "07:00", "20:00")),
             actions = mutableListOf(Action.Data(true))
+        ),
+        Rule(
+            name = "Wi-Fi 连接自动关数据",
+            enabled = true,
+            triggers = mutableListOf(Trigger.WifiConnected),
+            actions = mutableListOf(Action.Data(false))
         )
     )
 
@@ -143,6 +148,7 @@ object Store {
         put("id", rule.id)
         put("name", rule.name)
         put("enabled", rule.enabled)
+        put("schedule", writeSchedule(rule.schedule))
         val triggers = JSONArray()
         rule.triggers.forEach { triggers.put(writeTrigger(it)) }
         put("triggers", triggers)
@@ -154,19 +160,52 @@ object Store {
         put("actions", actions)
     }
 
+    private fun writeSchedule(schedule: Schedule): JSONObject = JSONObject().apply {
+        put("mode", schedule.mode)
+        put("onceAt", schedule.onceAt)
+        val days = JSONArray()
+        schedule.days.forEach { days.put(it) }
+        put("days", days)
+    }
+
+    private fun parseSchedule(o: JSONObject): Schedule {
+        val daysArr = o.optJSONArray("days") ?: JSONArray()
+        return Schedule(
+            mode = o.optString("mode", "daily"),
+            days = (0 until daysArr.length()).map { daysArr.optInt(it) },
+            onceAt = o.optLong("onceAt", 0L)
+        )
+    }
+
     private fun parseRule(o: JSONObject): Rule {
         val rule = Rule(
             id = o.optString("id", java.util.UUID.randomUUID().toString()),
             name = o.optString("name", "新规则"),
-            enabled = o.optBoolean("enabled", true)
+            enabled = o.optBoolean("enabled", true),
+            schedule = o.optJSONObject("schedule")?.let { parseSchedule(it) } ?: Schedule()
         )
         val triggers = o.optJSONArray("triggers") ?: JSONArray()
         for (i in 0 until triggers.length()) {
-            parseTrigger(triggers.getJSONObject(i))?.let { rule.triggers.add(it) }
+            val item = triggers.getJSONObject(i)
+            // 兼容旧版：单次定时以前存在触发里，现在提到规则级的 schedule
+            if (item.optString("type") == "time_at" && item.optString("mode") == "once") {
+                val at = item.optLong("at", 0L)
+                if (at > 0L && o.optJSONObject("schedule") == null) {
+                    rule.schedule = Schedule(mode = "once", onceAt = at)
+                }
+            }
+            parseTrigger(item)?.let { rule.triggers.add(it) }
         }
         val conditions = o.optJSONArray("conditions") ?: JSONArray()
         for (i in 0 until conditions.length()) {
-            parseCondition(conditions.getJSONObject(i))?.let { rule.conditions.add(it) }
+            val item = conditions.getJSONObject(i)
+            // 兼容旧版：星期曾经放在时间段条件里，现在提到规则级
+            if (item.optString("type") == "time" && o.optJSONObject("schedule") == null) {
+                val daysArr = item.optJSONArray("days") ?: JSONArray()
+                val days = (0 until daysArr.length()).map { daysArr.optInt(it) }
+                if (days.isNotEmpty()) rule.schedule = rule.schedule.copy(days = days)
+            }
+            parseCondition(item)?.let { rule.conditions.add(it) }
         }
         val actions = o.optJSONArray("actions") ?: JSONArray()
         for (i in 0 until actions.length()) {
@@ -187,9 +226,7 @@ object Store {
             }
             is Trigger.TimeAt -> {
                 put("type", "time_at")
-                put("mode", t.mode)
                 put("time", t.time)
-                put("at", t.at)
             }
         }
     }
@@ -200,12 +237,18 @@ object Store {
         "data_connected" -> Trigger.DataConnected
         "data_disconnected" -> Trigger.DataDisconnected
         "ssid_connected" -> Trigger.SsidConnected(o.optString("ssid", ""))
-        "time_at" -> Trigger.TimeAt(
-            mode = o.optString("mode", "daily"),
-            time = o.optString("time", "08:00"),
-            at = o.optLong("at", 0L)
-        )
+        "time_at" -> Trigger.TimeAt(normalizeTime(o.optString("time", "08:00")))
         else -> null
+    }
+
+    /** 兼容旧数据里的 HH:mm，统一成 HH:mm:ss */
+    private fun normalizeTime(value: String): String {
+        val parts = value.trim().split(":")
+        return when (parts.size) {
+            2 -> "${parts[0].padStart(2, '0')}:${parts[1].padStart(2, '0')}:00"
+            3 -> value.trim()
+            else -> "08:00:00"
+        }
     }
 
     private fun writeCondition(c: Condition): JSONObject = JSONObject().apply {
@@ -225,14 +268,8 @@ object Store {
             }
             is Condition.Time -> {
                 put("type", "time")
-                put("mode", c.mode)
                 put("start", c.start)
                 put("end", c.end)
-                put("onceAt", c.onceAt)
-                put("onceDuration", c.onceDurationMinutes)
-                val days = JSONArray()
-                c.days.forEach { days.put(it) }
-                put("days", days)
             }
         }
     }
@@ -241,18 +278,10 @@ object Store {
         "wifi_state" -> Condition.WifiState(o.optString("expected", "disconnected"))
         "ssid" -> Condition.Ssid(o.optString("ssid", ""), o.optString("mode", "is"))
         "data_state" -> Condition.DataState(o.optString("expected", "on"))
-        "time" -> {
-            val daysArr = o.optJSONArray("days") ?: JSONArray()
-            val days = (0 until daysArr.length()).map { daysArr.optInt(it) }
-            Condition.Time(
-                mode = o.optString("mode", "daily"),
-                start = o.optString("start", "07:00"),
-                end = o.optString("end", "20:00"),
-                days = days,
-                onceAt = o.optLong("onceAt", 0L),
-                onceDurationMinutes = o.optInt("onceDuration", 10)
-            )
-        }
+        "time" -> Condition.Time(
+            start = normalizeTime(o.optString("start", "07:00")),
+            end = normalizeTime(o.optString("end", "20:00"))
+        )
         else -> null
     }
 
@@ -266,9 +295,14 @@ object Store {
                 put("type", "data")
                 put("enable", a.enable)
             }
-            is Action.LaunchApp -> {
-                put("type", "launch_app")
+            is Action.App -> {
+                put("type", "app")
                 put("package", a.packageName)
+                put("enable", a.enable)
+            }
+            is Action.Delay -> {
+                put("type", "delay")
+                put("seconds", a.seconds)
             }
             is Action.Shell -> {
                 put("type", "shell")
@@ -281,7 +315,10 @@ object Store {
     private fun parseAction(o: JSONObject): Action? = when (o.optString("type")) {
         "wifi" -> Action.Wifi(o.optBoolean("enable", true))
         "data" -> Action.Data(o.optBoolean("enable", true))
-        "launch_app" -> Action.LaunchApp(o.optString("package", ""))
+        // 旧版叫 launch_app，等价于"打开应用"
+        "app" -> Action.App(o.optString("package", ""), o.optBoolean("enable", true))
+        "launch_app" -> Action.App(o.optString("package", ""), true)
+        "delay" -> Action.Delay(o.optInt("seconds", 3).coerceIn(1, 3600))
         "shell" -> Action.Shell(o.optString("command", ""), o.optBoolean("root", true))
         else -> null
     }

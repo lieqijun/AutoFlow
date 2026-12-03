@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -25,6 +26,7 @@ import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.Toast
+import kotlin.math.abs
 
 private const val REQ_IMPORT = 1001
 private const val REQ_BATTERY = 1002
@@ -48,6 +50,8 @@ class MainActivity : Activity() {
     private var keepAlive = true
 
     private lateinit var container: FrameLayout
+    private lateinit var pageHost: FrameLayout
+    private lateinit var edgeSwipe: View
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -57,6 +61,13 @@ class MainActivity : Activity() {
         keepAlive = Store.keepAliveNotification(this)
 
         container = FrameLayout(this)
+        pageHost = FrameLayout(this)
+        container.addView(pageHost, FrameLayout.LayoutParams(MP, MP))
+        edgeSwipe = buildEdgeSwipe()
+        container.addView(
+            edgeSwipe,
+            FrameLayout.LayoutParams(dp(24), MP).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
+        )
         setContentView(container, ViewGroup.LayoutParams(MP, MP))
 
         applySystemBarAppearance()
@@ -77,6 +88,60 @@ class MainActivity : Activity() {
                 toast("后台服务启动失败：${e.message}")
             }
         }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 侧滑返回                                                             */
+    /* ------------------------------------------------------------------ */
+
+    /** 左边缘 24dp 的透明条，向右拖动即返回上一页（系统手势导航同样可用） */
+    private fun buildEdgeSwipe(): View {
+        val view = View(this)
+        var startX = 0f
+        var startY = 0f
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = event.rawX
+                    startY = event.rawY
+                    true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - startX
+                    val dy = abs(event.rawY - startY)
+                    if (dx > dp(64) && dx > dy * 1.5f) {
+                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                        goBack()
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> true
+                else -> false
+            }
+        }
+        return view
+    }
+
+    private fun canGoBack(): Boolean = page != Page.HOME || screen == Screen.LOGS
+
+    private fun goBack(): Boolean {
+        if (!canGoBack()) return false
+        if (page != Page.HOME) {
+            showHome()
+            return true
+        }
+        if (screen == Screen.LOGS) {
+            screen = Screen.SETTINGS
+            showHome()
+            return true
+        }
+        return false
+    }
+
+    override fun onBackPressed() {
+        if (!goBack()) super.onBackPressed()
     }
 
     /* ------------------------------------------------------------------ */
@@ -130,8 +195,9 @@ class MainActivity : Activity() {
 
     private fun showHome() {
         page = Page.HOME
-        container.removeAllViews()
-        container.addView(buildHome(), FrameLayout.LayoutParams(MP, MP))
+        pageHost.removeAllViews()
+        pageHost.addView(buildHome(), FrameLayout.LayoutParams(MP, MP))
+        edgeSwipe.visibility = if (canGoBack()) View.VISIBLE else View.GONE
     }
 
     private fun buildHome(): View {
@@ -292,13 +358,13 @@ class MainActivity : Activity() {
 
     private fun toggleRule(rule: Rule, enabled: Boolean) {
         rule.enabled = enabled
-        Store.saveRules(this, rules)
+        rulesChanged()
         ruleAdapter?.notifyDataSetChanged()
     }
 
     private fun deleteRule(rule: Rule) {
         rules.removeAll { it.id == rule.id }
-        Store.saveRules(this, rules)
+        rulesChanged()
         showHome()
     }
 
@@ -507,14 +573,14 @@ class MainActivity : Activity() {
             setPadding(0, dp(6), 0, dp(6))
         }
         row.addView(
-            navItem("规", "规则", screen == Screen.RULES) {
+            navItem("规则", screen == Screen.RULES) {
                 screen = Screen.RULES
                 showHome()
             },
             LinearLayout.LayoutParams(0, WC, 1f)
         )
         row.addView(
-            navItem("设", "设置", screen == Screen.SETTINGS) {
+            navItem("设置", screen == Screen.SETTINGS) {
                 screen = Screen.SETTINGS
                 showHome()
             },
@@ -524,21 +590,15 @@ class MainActivity : Activity() {
         return wrap
     }
 
-    private fun navItem(icon: String, label: String, selected: Boolean, onClick: () -> Unit): View {
+    private fun navItem(label: String, selected: Boolean, onClick: () -> Unit): View {
         val tint = if (selected) clr(R.color.accent) else clr(R.color.text_hint)
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        return text(label, 13f, tint, bold = selected).apply {
             gravity = Gravity.CENTER
-            setPadding(0, dp(2), 0, dp(2))
+            setPadding(0, dp(11), 0, dp(11))
             background = ripple(roundBg(Color.TRANSPARENT, 10))
+            isClickable = true
             setOnClickListener { onClick() }
         }
-        col.addView(text(icon, 15f, tint, bold = selected).apply { gravity = Gravity.CENTER })
-        col.addView(
-            text(label, 10f, tint).apply { gravity = Gravity.CENTER },
-            LinearLayout.LayoutParams(WC, WC).apply { topMargin = dp(1) }
-        )
-        return col
     }
 
     /* ------------------------------------------------------------------ */
@@ -547,8 +607,9 @@ class MainActivity : Activity() {
 
     private fun showDetail(rule: Rule) {
         page = Page.DETAIL
-        container.removeAllViews()
-        container.addView(buildDetail(rule), FrameLayout.LayoutParams(MP, MP))
+        pageHost.removeAllViews()
+        pageHost.addView(buildDetail(rule), FrameLayout.LayoutParams(MP, MP))
+        edgeSwipe.visibility = View.VISIBLE
     }
 
     private fun buildDetail(rule: Rule): View {
@@ -570,16 +631,19 @@ class MainActivity : Activity() {
             background = roundBg(clr(R.color.surface), 12, 1, clr(R.color.stroke))
             setPadding(dp(14), dp(12), dp(10), dp(10))
         }
-        nameCard.addView(
-            text(rule.name, 16f, clr(R.color.text_main), bold = true),
-            LinearLayout.LayoutParams(0, WC, 1f)
+        val nameInfo = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        nameInfo.addView(text(rule.name, 16f, clr(R.color.text_main), bold = true))
+        nameInfo.addView(
+            text("重复 · ${rule.schedule.summary()}", 11.5f, clr(R.color.text_muted))
+                .apply { setPadding(0, dp(4), 0, 0) }
         )
+        nameCard.addView(nameInfo, LinearLayout.LayoutParams(0, WC, 1f))
         nameCard.addView(
             Switch(this).apply {
                 isChecked = rule.enabled
                 setOnCheckedChangeListener { _, checked ->
                     rule.enabled = checked
-                    Store.saveRules(this@MainActivity, rules)
+                    rulesChanged()
                 }
             }
         )
@@ -592,7 +656,7 @@ class MainActivity : Activity() {
                 rule.triggers.map { it.summary() },
                 R.color.red_panel,
                 R.color.red_text,
-                "未设置（每次检查）"
+                "未设置（状态变化时执行一次）"
             ),
             LinearLayout.LayoutParams(MP, WC)
         )
@@ -664,18 +728,25 @@ class MainActivity : Activity() {
 
     private fun openEditor(rule: Rule) {
         page = Page.EDIT
-        container.removeAllViews()
+        pageHost.removeAllViews()
         val editor = EditorPage(this, rule, onSave = { saved ->
             upsertRule(saved)
             showHome()
         }, onCancel = { showHome() })
-        container.addView(editor.build(), FrameLayout.LayoutParams(MP, MP))
+        pageHost.addView(editor.build(), FrameLayout.LayoutParams(MP, MP))
+        edgeSwipe.visibility = View.VISIBLE
     }
 
     private fun upsertRule(rule: Rule) {
         val index = rules.indexOfFirst { it.id == rule.id }
         if (index >= 0) rules[index] = rule else rules.add(rule)
+        rulesChanged()
+    }
+
+    /** 规则有变化：落盘 + 通知服务重排闹钟、刷新通知 */
+    private fun rulesChanged() {
         Store.saveRules(this, rules)
+        runCatching { ServiceControl.refresh(this) }
     }
 
     /* ------------------------------------------------------------------ */

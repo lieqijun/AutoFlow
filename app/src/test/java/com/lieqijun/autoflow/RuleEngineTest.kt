@@ -2,6 +2,8 @@ package com.lieqijun.autoflow
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Calendar
@@ -21,10 +23,10 @@ class RuleEngineTest {
         now = now
     )
 
-    private fun at(hour: Int, minute: Int): Long = Calendar.getInstance().apply {
+    private fun at(hour: Int, minute: Int, second: Int = 0): Long = Calendar.getInstance().apply {
         set(Calendar.HOUR_OF_DAY, hour)
         set(Calendar.MINUTE, minute)
-        set(Calendar.SECOND, 0)
+        set(Calendar.SECOND, second)
         set(Calendar.MILLISECOND, 0)
     }.timeInMillis
 
@@ -35,9 +37,11 @@ class RuleEngineTest {
         actions = mutableListOf()
     )
 
+    /* ---------------------------- 时间段条件 ---------------------------- */
+
     @Test
     fun `daily window includes boundaries`() {
-        val condition = Condition.Time(mode = "daily", start = "07:00", end = "20:00")
+        val condition = Condition.Time("07:00:00", "20:00:00")
         assertTrue(RuleEngine.satisfied(condition, state(now = at(7, 0))))
         assertTrue(RuleEngine.satisfied(condition, state(now = at(12, 30))))
         assertTrue(RuleEngine.satisfied(condition, state(now = at(20, 0))))
@@ -46,43 +50,49 @@ class RuleEngineTest {
     }
 
     @Test
+    fun `window supports second precision`() {
+        val condition = Condition.Time("07:00:00", "07:00:30")
+        assertTrue(RuleEngine.satisfied(condition, state(now = at(7, 0, 15))))
+        assertFalse(RuleEngine.satisfied(condition, state(now = at(7, 0, 31))))
+    }
+
+    @Test
     fun `window crossing midnight`() {
-        val condition = Condition.Time(mode = "daily", start = "22:00", end = "06:00")
+        val condition = Condition.Time("22:00:00", "06:00:00")
         assertTrue(RuleEngine.satisfied(condition, state(now = at(23, 0))))
         assertTrue(RuleEngine.satisfied(condition, state(now = at(0, 30))))
         assertTrue(RuleEngine.satisfied(condition, state(now = at(6, 0))))
         assertFalse(RuleEngine.satisfied(condition, state(now = at(12, 0))))
     }
 
+    /* ---------------------------- 重复方式 ------------------------------ */
+
     @Test
-    fun `cross midnight window attributes to previous day`() {
-        val now = at(1, 0)
-        val condition = Condition.Time(mode = "daily", start = "22:00", end = "06:00")
-
-        val today = weekdayOf(now, 0)
-        val yesterday = weekdayOf(now, -1)
-
-        assertTrue(
-            RuleEngine.satisfied(condition.copy(days = listOf(yesterday)), state(now = now))
-        )
-        assertFalse(
-            RuleEngine.satisfied(condition.copy(days = listOf(today)), state(now = now))
-        )
+    fun `daily schedule is always active`() {
+        assertTrue(RuleEngine.scheduleActive(Schedule(), at(3, 0)))
     }
 
     @Test
-    fun `once condition valid for configured duration`() {
+    fun `weekly schedule only on selected days`() {
+        val now = at(9, 0)
+        val today = RuleEngine.weekdayOf(now)
+        val tomorrow = if (today == 7) 1 else today + 1
+
+        assertTrue(RuleEngine.scheduleActive(Schedule(days = listOf(today)), now))
+        assertFalse(RuleEngine.scheduleActive(Schedule(days = listOf(tomorrow)), now))
+    }
+
+    @Test
+    fun `once schedule lives for one minute`() {
         val base = at(10, 0)
-        val condition = Condition.Time(
-            mode = "once",
-            onceAt = base,
-            onceDurationMinutes = 10
-        )
-        assertTrue(RuleEngine.satisfied(condition, state(now = base)))
-        assertTrue(RuleEngine.satisfied(condition, state(now = base + 9 * 60_000L)))
-        assertFalse(RuleEngine.satisfied(condition, state(now = base - 1)))
-        assertFalse(RuleEngine.satisfied(condition, state(now = base + 11 * 60_000L)))
+        val schedule = Schedule(mode = "once", onceAt = base)
+        assertFalse(RuleEngine.scheduleActive(schedule, base - 1))
+        assertTrue(RuleEngine.scheduleActive(schedule, base))
+        assertTrue(RuleEngine.scheduleActive(schedule, base + 59_000L))
+        assertFalse(RuleEngine.scheduleActive(schedule, base + 61_000L))
     }
+
+    /* ---------------------------- 条件求值 ------------------------------ */
 
     @Test
     fun `state conditions match device state`() {
@@ -99,11 +109,13 @@ class RuleEngineTest {
     fun `all conditions must hold`() {
         val rule = ruleWith(
             Condition.WifiState("disconnected"),
-            Condition.Time(mode = "daily", start = "07:00", end = "20:00")
+            Condition.Time("07:00:00", "20:00:00")
         )
         assertFalse(RuleEngine.conditionsSatisfied(rule, state(wifiConnected = true, now = at(12, 0))))
         assertTrue(RuleEngine.conditionsSatisfied(rule, state(wifiConnected = false, now = at(12, 0))))
     }
+
+    /* ---------------------------- 触发检测 ------------------------------ */
 
     @Test
     fun `detector reports transitions only`() {
@@ -132,36 +144,100 @@ class RuleEngineTest {
     }
 
     @Test
-    fun `parse minute handles valid and invalid input`() {
-        assertEquals(0, RuleEngine.parseMinute("00:00"))
-        assertEquals(23 * 60 + 59, RuleEngine.parseMinute("23:59"))
-        assertEquals(null, RuleEngine.parseMinute("24:00"))
-        assertEquals(null, RuleEngine.parseMinute("12:60"))
-        assertEquals(null, RuleEngine.parseMinute("abc"))
-        assertEquals(null, RuleEngine.parseMinute("12"))
-    }
-
-    @Test
-    fun `time trigger fires when crossing target inside window`() {
-        val trigger = Trigger.TimeAt(mode = "daily", time = "08:00")
-        val previous = state(now = at(7, 59))
-        val current = state(now = at(8, 0))
+    fun `time trigger fires when crossing target`() {
         val rule = Rule(
             name = "t",
-            triggers = mutableListOf(trigger),
-            conditions = mutableListOf(),
+            triggers = mutableListOf(Trigger.TimeAt("08:00:00")),
             actions = mutableListOf()
         )
+        val previous = state(now = at(7, 59, 50))
+        val current = state(now = at(8, 0, 2))
         assertTrue(RuleEngine.shouldEvaluate(rule, emptyList(), previous, current))
         assertFalse(RuleEngine.shouldEvaluate(rule, emptyList(), current, current))
     }
 
-    private fun weekdayOf(timestamp: Long, dayOffset: Int): Int {
-        val calendar = Calendar.getInstance().apply {
-            timeInMillis = timestamp
-            add(Calendar.DAY_OF_YEAR, dayOffset)
-        }
-        val raw = calendar.get(Calendar.DAY_OF_WEEK)
-        return if (raw == Calendar.SUNDAY) 7 else raw - 1
+    @Test
+    fun `time trigger supports seconds`() {
+        val rule = Rule(
+            name = "t",
+            triggers = mutableListOf(Trigger.TimeAt("08:00:05")),
+            actions = mutableListOf()
+        )
+        assertTrue(
+            RuleEngine.shouldEvaluate(
+                rule, emptyList(),
+                state(now = at(8, 0, 2)), state(now = at(8, 0, 7))
+            )
+        )
+        assertFalse(
+            RuleEngine.shouldEvaluate(
+                rule, emptyList(),
+                state(now = at(8, 0, 5)), state(now = at(8, 0, 9))
+            )
+        )
+    }
+
+    /* ---------------------------- 定时闹钟 ------------------------------ */
+
+    @Test
+    fun `next fire time picks the nearest daily target`() {
+        val rule = Rule(
+            name = "t",
+            triggers = mutableListOf(Trigger.TimeAt("08:00:00")),
+            actions = mutableListOf()
+        )
+        val before = at(7, 0)
+        val expected = at(8, 0)
+        assertEquals(expected, RuleEngine.nextFireAt(listOf(rule), before))
+
+        val after = at(9, 0)
+        val nextDay = RuleEngine.nextFireAt(listOf(rule), after)
+        assertNotNull(nextDay)
+        assertTrue(nextDay!! > after)
+        assertEquals(8, Calendar.getInstance().apply { timeInMillis = nextDay }.get(Calendar.HOUR_OF_DAY))
+    }
+
+    @Test
+    fun `next fire time respects selected weekdays`() {
+        val now = at(9, 0)
+        val tomorrow = if (RuleEngine.weekdayOf(now) == 7) 1 else RuleEngine.weekdayOf(now) + 1
+        val rule = Rule(
+            name = "t",
+            schedule = Schedule(days = listOf(tomorrow)),
+            triggers = mutableListOf(Trigger.TimeAt("08:00:00")),
+            actions = mutableListOf()
+        )
+        val next = RuleEngine.nextFireAt(listOf(rule), now)
+        assertNotNull(next)
+        assertEquals(tomorrow, RuleEngine.weekdayOf(next!!))
+    }
+
+    @Test
+    fun `next fire time handles once rules and empty rules`() {
+        val onceAt = at(23, 30)
+        val onceRule = Rule(
+            name = "once",
+            schedule = Schedule(mode = "once", onceAt = onceAt),
+            actions = mutableListOf()
+        )
+        assertEquals(onceAt, RuleEngine.nextFireAt(listOf(onceRule), at(12, 0)))
+        assertNull(RuleEngine.nextFireAt(listOf(onceRule), onceAt + 1))
+
+        val eventRule = Rule(name = "e", triggers = mutableListOf(Trigger.WifiDisconnected))
+        assertNull(RuleEngine.nextFireAt(listOf(eventRule), at(12, 0)))
+    }
+
+    /* ---------------------------- 时间解析 ------------------------------ */
+
+    @Test
+    fun `parse second of day handles valid and invalid input`() {
+        assertEquals(0, RuleEngine.parseSecondOfDay("00:00"))
+        assertEquals(8 * 3600, RuleEngine.parseSecondOfDay("08:00:00"))
+        assertEquals(23 * 3600 + 59 * 60 + 59, RuleEngine.parseSecondOfDay("23:59:59"))
+        assertEquals(null, RuleEngine.parseSecondOfDay("24:00"))
+        assertEquals(null, RuleEngine.parseSecondOfDay("12:60"))
+        assertEquals(null, RuleEngine.parseSecondOfDay("12:00:60"))
+        assertEquals(null, RuleEngine.parseSecondOfDay("abc"))
+        assertEquals(null, RuleEngine.parseSecondOfDay("12"))
     }
 }

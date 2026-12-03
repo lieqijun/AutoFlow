@@ -1,23 +1,18 @@
 package com.lieqijun.autoflow
 
-import android.app.AlertDialog
-import android.content.res.ColorStateList
-import android.graphics.Color
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
-import android.widget.CheckBox
-import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
-import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 
 /* ------------------------------------------------------------------ */
 /* 规则编辑页                                                          */
+/*                                                                     */
+/* 没有额外参数的项目（Wi-Fi 连接、关闭数据…）点一下筹码就直接加进列表，    */
+/* 只有确实需要输入或选择的（SSID、时间、应用、Shell…）才弹窗。            */
 /* ------------------------------------------------------------------ */
 
 internal class EditorPage(
@@ -30,8 +25,10 @@ internal class EditorPage(
     private val conditions = initial.conditions.toMutableList()
     private val actions = initial.actions.toMutableList()
     private var enabled = initial.enabled
+    private var schedule = initial.schedule
 
-    private lateinit var nameInput: EditText
+    private lateinit var nameInput: TextView
+    private lateinit var scheduleValue: TextView
     private lateinit var triggerBox: LinearLayout
     private lateinit var conditionBox: LinearLayout
     private lateinit var actionBox: LinearLayout
@@ -57,7 +54,7 @@ internal class EditorPage(
         header.addView(act.linkText("取消", act.clr(R.color.accent), 13f) { onCancel() })
         root.addView(header)
 
-        val scroll = ScrollView(act)
+        val scroll = android.widget.ScrollView(act)
         scroll.addView(buildForm())
         root.addView(scroll, LinearLayout.LayoutParams(MP, 0, 1f))
 
@@ -85,7 +82,8 @@ internal class EditorPage(
         }
         form.addView(nameInput, LinearLayout.LayoutParams(MP, WC))
 
-        val enableCard = act.cardBox()
+        /* 启用 + 重复 */
+        val metaCard = act.cardBox()
         val enableRow = LinearLayout(act).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -100,52 +98,90 @@ internal class EditorPage(
                 setOnCheckedChangeListener { _, value -> enabled = value }
             }
         )
-        enableCard.addView(enableRow)
-        form.addView(enableCard, LinearLayout.LayoutParams(MP, WC).apply { topMargin = act.dp(10) })
+        metaCard.addView(enableRow)
+
+        metaCard.addView(act.vspace(10))
+        val scheduleRow = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        scheduleRow.addView(
+            act.text("重复", 13f, act.clr(R.color.text_main)),
+            LinearLayout.LayoutParams(0, WC, 1f)
+        )
+        scheduleValue = act.text(schedule.summary(), 13f, act.clr(R.color.accent))
+        scheduleRow.addView(scheduleValue)
+        scheduleRow.addView(
+            act.linkText("修改", act.clr(R.color.accent), 13f) { editSchedule() },
+            LinearLayout.LayoutParams(WC, WC)
+        )
+        metaCard.addView(scheduleRow)
+        metaCard.addView(
+            act.text("对整条规则生效：每天、指定星期，或只执行一次。", 11f, act.clr(R.color.text_hint))
+                .apply { setPadding(0, act.dp(4), 0, 0) }
+        )
+        form.addView(metaCard, LinearLayout.LayoutParams(MP, WC).apply { topMargin = act.dp(10) })
 
         /* 触发事件 */
         triggerTitle = sectionTitle("当 · 触发事件（${triggers.size}）", R.color.red_text)
         form.addView(triggerTitle)
-        form.addView(hintText("任一事件发生即触发；留空则每次检查时评估。"))
+        form.addView(hintText("任一事件发生即触发；不认识的项目直接点下方按钮添加。"))
         triggerBox = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
         form.addView(triggerBox, LinearLayout.LayoutParams(MP, WC))
-        val triggerAdds: List<Pair<String, () -> Unit>> = listOf(
-            "Wi-Fi 连接" to { editTrigger(-1, Trigger.WifiConnected) },
-            "Wi-Fi 断开" to { editTrigger(-1, Trigger.WifiDisconnected) },
-            "数据连接" to { editTrigger(-1, Trigger.DataConnected) },
-            "数据断开" to { editTrigger(-1, Trigger.DataDisconnected) },
-            "指定 SSID" to { editTrigger(-1, Trigger.SsidConnected("")) },
-            "单点定时" to { editTrigger(-1, Trigger.TimeAt()) }
+        form.addView(
+            chipRow(
+                listOf(
+                    "Wi-Fi 连接" to { addTrigger(Trigger.WifiConnected) },
+                    "Wi-Fi 断开" to { addTrigger(Trigger.WifiDisconnected) },
+                    "数据连接" to { addTrigger(Trigger.DataConnected) },
+                    "数据断开" to { addTrigger(Trigger.DataDisconnected) },
+                    "指定 SSID" to { newSsidTrigger() },
+                    "每天到点" to { newTimeTrigger() }
+                )
+            ),
+            LinearLayout.LayoutParams(MP, WC)
         )
-        form.addView(chipRow(triggerAdds), LinearLayout.LayoutParams(MP, WC))
 
         /* 条件 */
         conditionTitle = sectionTitle("如果 · 条件成立（${conditions.size}）", R.color.blue_text)
         form.addView(conditionTitle)
-        form.addView(hintText("触发后需满足以下条件才执行，可留空。"))
+        form.addView(hintText("触发后需同时满足以下条件才执行，可留空。"))
         conditionBox = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
         form.addView(conditionBox, LinearLayout.LayoutParams(MP, WC))
-        val conditionAdds: List<Pair<String, () -> Unit>> = listOf(
-            "Wi-Fi 状态" to { editCondition(-1, Condition.WifiState()) },
-            "SSID" to { editCondition(-1, Condition.Ssid("")) },
-            "移动数据" to { editCondition(-1, Condition.DataState()) },
-            "时间段" to { editCondition(-1, Condition.Time()) }
+        form.addView(
+            chipRow(
+                listOf(
+                    "Wi-Fi 已连接" to { addCondition(Condition.WifiState("connected")) },
+                    "Wi-Fi 已断开" to { addCondition(Condition.WifiState("disconnected")) },
+                    "数据已开启" to { addCondition(Condition.DataState("on")) },
+                    "数据已关闭" to { addCondition(Condition.DataState("off")) },
+                    "指定 SSID" to { newSsidCondition() },
+                    "时间段" to { newTimeCondition() }
+                )
+            ),
+            LinearLayout.LayoutParams(MP, WC)
         )
-        form.addView(chipRow(conditionAdds), LinearLayout.LayoutParams(MP, WC))
 
         /* 动作 */
         actionTitle = sectionTitle("就 · 执行动作（${actions.size}）", R.color.green_text)
         form.addView(actionTitle)
-        form.addView(hintText("条件满足后依次执行。"))
+        form.addView(hintText("自上而下依次执行，需要停顿就加一个「延时」。"))
         actionBox = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
         form.addView(actionBox, LinearLayout.LayoutParams(MP, WC))
-        val actionAdds: List<Pair<String, () -> Unit>> = listOf(
-            "Wi-Fi 开关" to { editAction(-1, Action.Wifi(true)) },
-            "数据开关" to { editAction(-1, Action.Data(true)) },
-            "打开应用" to { editAction(-1, Action.LaunchApp("")) },
-            "Shell 命令" to { editAction(-1, Action.Shell("")) }
+        form.addView(
+            chipRow(
+                listOf(
+                    "开启 Wi-Fi" to { addAction(Action.Wifi(true)) },
+                    "关闭 Wi-Fi" to { addAction(Action.Wifi(false)) },
+                    "打开数据" to { addAction(Action.Data(true)) },
+                    "关闭数据" to { addAction(Action.Data(false)) },
+                    "应用开关" to { newAppAction() },
+                    "延时" to { newDelayAction() },
+                    "Shell" to { newShellAction() }
+                )
+            ),
+            LinearLayout.LayoutParams(MP, WC)
         )
-        form.addView(chipRow(actionAdds), LinearLayout.LayoutParams(MP, WC))
 
         form.addView(act.vspace(12))
         return form
@@ -166,9 +202,8 @@ internal class EditorPage(
             setPadding(0, act.dp(8), 0, 0)
         }
         items.forEach { item ->
-            val chip = act.chipButton(item.first) { item.second() }
             row.addView(
-                chip,
+                act.chipButton(item.first) { item.second() },
                 LinearLayout.LayoutParams(WC, WC).apply { rightMargin = act.dp(6) }
             )
         }
@@ -176,7 +211,161 @@ internal class EditorPage(
         return hsv
     }
 
+    /* ---------------- 增删改 ---------------- */
+
+    private fun addTrigger(trigger: Trigger) {
+        if (triggers.contains(trigger)) {
+            act.toast("这条触发已经有了")
+            return
+        }
+        triggers.add(trigger)
+        renderAll()
+    }
+
+    private fun addCondition(condition: Condition) {
+        // Wi-Fi / 数据状态互斥，避免同时要求连接和断开
+        if (condition is Condition.WifiState) conditions.removeAll { it is Condition.WifiState }
+        if (condition is Condition.DataState) conditions.removeAll { it is Condition.DataState }
+        if (conditions.contains(condition)) {
+            act.toast("这个条件已经有了")
+            return
+        }
+        conditions.add(condition)
+        renderAll()
+    }
+
+    private fun addAction(action: Action) {
+        actions.add(action)
+        renderAll()
+    }
+
+    private fun newSsidTrigger() {
+        SsidDialog(act, "连接到指定 SSID", "", null) { ssid, _ ->
+            addTrigger(Trigger.SsidConnected(ssid))
+        }.show()
+    }
+
+    private fun newTimeTrigger() {
+        TimePointDialog(act, "每天几点触发", "08:00:00") { time ->
+            addTrigger(Trigger.TimeAt(time))
+        }.show()
+    }
+
+    private fun newSsidCondition() {
+        SsidDialog(act, "SSID 条件", "", listOf("is" to "是", "is_not" to "不是")) { ssid, mode ->
+            addCondition(Condition.Ssid(ssid, mode))
+        }.show()
+    }
+
+    private fun newTimeCondition() {
+        TimeRangeDialog(act, "07:00:00", "20:00:00") { start, end ->
+            addCondition(Condition.Time(start, end))
+        }.show()
+    }
+
+    private fun newAppAction() {
+        AppActionDialog(act, Action.App()) { addAction(it) }.show()
+    }
+
+    private fun newDelayAction() {
+        DelayDialog(act, 3) { addAction(Action.Delay(it)) }.show()
+    }
+
+    private fun newShellAction() {
+        ShellDialog(act, Action.Shell("")) { addAction(it) }.show()
+    }
+
+    private fun editSchedule() {
+        ScheduleDialog(act, schedule) { result ->
+            schedule = result
+            scheduleValue.text = schedule.summary()
+        }.show()
+    }
+
+    private fun editTrigger(index: Int) {
+        val current = triggers.getOrNull(index) ?: return
+        when (current) {
+            is Trigger.SsidConnected -> SsidDialog(act, "连接到指定 SSID", current.ssid, null) { ssid, _ ->
+                triggers[index] = Trigger.SsidConnected(ssid)
+                renderAll()
+            }.show()
+
+            is Trigger.TimeAt -> TimePointDialog(act, "每天几点触发", current.time) { time ->
+                triggers[index] = Trigger.TimeAt(time)
+                renderAll()
+            }.show()
+
+            else -> act.toast("这个触发没有可调参数，删除后重新点选即可")
+        }
+    }
+
+    private fun editCondition(index: Int) {
+        val current = conditions.getOrNull(index) ?: return
+        when (current) {
+            is Condition.WifiState -> {
+                conditions[index] = Condition.WifiState(
+                    if (current.expected == "connected") "disconnected" else "connected"
+                )
+                renderAll()
+            }
+
+            is Condition.DataState -> {
+                conditions[index] = Condition.DataState(
+                    if (current.expected == "on") "off" else "on"
+                )
+                renderAll()
+            }
+
+            is Condition.Ssid -> SsidDialog(
+                act,
+                "SSID 条件",
+                current.ssid,
+                listOf("is" to "是", "is_not" to "不是"),
+                current.mode
+            ) { ssid, mode ->
+                conditions[index] = Condition.Ssid(ssid, mode)
+                renderAll()
+            }.show()
+
+            is Condition.Time -> TimeRangeDialog(act, current.start, current.end) { start, end ->
+                conditions[index] = Condition.Time(start, end)
+                renderAll()
+            }.show()
+        }
+    }
+
+    private fun editAction(index: Int) {
+        val current = actions.getOrNull(index) ?: return
+        when (current) {
+            is Action.Wifi -> {
+                actions[index] = Action.Wifi(!current.enable)
+                renderAll()
+            }
+
+            is Action.Data -> {
+                actions[index] = Action.Data(!current.enable)
+                renderAll()
+            }
+
+            is Action.App -> AppActionDialog(act, current) {
+                actions[index] = it
+                renderAll()
+            }.show()
+
+            is Action.Delay -> DelayDialog(act, current.seconds) {
+                actions[index] = Action.Delay(it)
+                renderAll()
+            }.show()
+
+            is Action.Shell -> ShellDialog(act, current) {
+                actions[index] = it
+                renderAll()
+            }.show()
+        }
+    }
+
     private fun renderAll() {
+        if (!::triggerBox.isInitialized) return
         triggerTitle.text = "当 · 触发事件（${triggers.size}）"
         conditionTitle.text = "如果 · 条件成立（${conditions.size}）"
         actionTitle.text = "就 · 执行动作（${actions.size}）"
@@ -185,7 +374,8 @@ internal class EditorPage(
             triggerBox,
             triggers.map { it.summary() },
             R.color.red_panel,
-            onEdit = { editTrigger(it, triggers[it]) },
+            canEdit = { triggers[it] is Trigger.SsidConnected || triggers[it] is Trigger.TimeAt },
+            onEdit = { editTrigger(it) },
             onDelete = {
                 triggers.removeAt(it)
                 renderAll()
@@ -195,7 +385,8 @@ internal class EditorPage(
             conditionBox,
             conditions.map { it.summary() },
             R.color.blue_panel,
-            onEdit = { editCondition(it, conditions[it]) },
+            canEdit = { true },
+            onEdit = { editCondition(it) },
             onDelete = {
                 conditions.removeAt(it)
                 renderAll()
@@ -205,11 +396,13 @@ internal class EditorPage(
             actionBox,
             actions.map { it.summary() },
             R.color.green_panel,
-            onEdit = { editAction(it, actions[it]) },
+            canEdit = { true },
+            onEdit = { editAction(it) },
             onDelete = {
                 actions.removeAt(it)
                 renderAll()
-            }
+            },
+            numbered = true
         )
     }
 
@@ -217,8 +410,10 @@ internal class EditorPage(
         box: LinearLayout,
         lines: List<String>,
         panelColorRes: Int,
+        canEdit: (Int) -> Boolean,
         onEdit: (Int) -> Unit,
-        onDelete: (Int) -> Unit
+        onDelete: (Int) -> Unit,
+        numbered: Boolean = false
     ) {
         box.removeAllViews()
         lines.forEachIndexed { index, line ->
@@ -228,35 +423,17 @@ internal class EditorPage(
                 background = act.roundBg(act.clr(panelColorRes), 8)
                 setPadding(act.dp(12), act.dp(3), act.dp(3), act.dp(3))
             }
+            val label = if (numbered) "${index + 1}. $line" else line
             row.addView(
-                act.text(line, 12f, act.clr(R.color.text_main)),
+                act.text(label, 12f, act.clr(R.color.text_main)),
                 LinearLayout.LayoutParams(0, WC, 1f)
             )
-            row.addView(act.linkText("编辑", act.clr(R.color.accent), 12f) { onEdit(index) })
+            if (canEdit(index)) {
+                row.addView(act.linkText("编辑", act.clr(R.color.accent), 12f) { onEdit(index) })
+            }
             row.addView(act.linkText("删除", act.clr(R.color.red_text), 12f) { onDelete(index) })
             box.addView(row, LinearLayout.LayoutParams(MP, WC).apply { topMargin = act.dp(6) })
         }
-    }
-
-    private fun editTrigger(index: Int, current: Trigger) {
-        TriggerDialog(act, current) { result ->
-            if (index in triggers.indices) triggers[index] = result else triggers.add(result)
-            renderAll()
-        }.show()
-    }
-
-    private fun editCondition(index: Int, current: Condition) {
-        ConditionDialog(act, current) { result ->
-            if (index in conditions.indices) conditions[index] = result else conditions.add(result)
-            renderAll()
-        }.show()
-    }
-
-    private fun editAction(index: Int, current: Action) {
-        ActionDialog(act, current) { result ->
-            if (index in actions.indices) actions[index] = result else actions.add(result)
-            renderAll()
-        }.show()
     }
 
     private fun save() {
@@ -265,445 +442,11 @@ internal class EditorPage(
                 id = initial.id,
                 name = nameInput.text.toString().trim().ifBlank { "新规则" },
                 enabled = enabled,
+                schedule = schedule,
                 triggers = triggers.toMutableList(),
                 conditions = conditions.toMutableList(),
                 actions = actions.toMutableList()
             )
         )
     }
-}
-
-/* ------------------------------------------------------------------ */
-/* 对话框公共件                                                        */
-/* ------------------------------------------------------------------ */
-
-private fun dialogScroll(act: MainActivity, body: View): ScrollView =
-    ScrollView(act).apply {
-        // 不显式设置 layoutParams：让 AlertDialog 用自己容器匹配的 LayoutParams 接管，
-        // 窗口高度会由系统限制，ScrollView 自动在剩余空间内滚动。
-        addView(body)
-    }
-
-private fun radioGroup(
-    act: MainActivity,
-    options: List<Pair<String, String>>,
-    initial: String,
-    onChange: (String) -> Unit
-): RadioGroup {
-    val group = RadioGroup(act).apply { orientation = LinearLayout.VERTICAL }
-    options.forEach { option ->
-        val button = RadioButton(act).apply {
-            text = option.second
-            tag = option.first
-            isChecked = option.first == initial
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setTextColor(act.clr(R.color.text_main))
-            buttonTintList = ColorStateList.valueOf(act.clr(R.color.accent))
-            setPadding(0, act.dp(6), 0, act.dp(6))
-        }
-        group.addView(button)
-    }
-    group.setOnCheckedChangeListener { _, checkedId ->
-        val value = group.findViewById<RadioButton>(checkedId)?.tag as? String
-        if (value != null) onChange(value)
-    }
-    return group
-}
-
-private fun block(act: MainActivity): LinearLayout =
-    LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
-
-/* ------------------------------------------------------------------ */
-/* 触发事件对话框                                                      */
-/* ------------------------------------------------------------------ */
-
-private class TriggerDialog(
-    private val act: MainActivity,
-    initial: Trigger,
-    private val onResult: (Trigger) -> Unit
-) {
-    private var type: String = when (initial) {
-        is Trigger.WifiConnected -> "wifi_connected"
-        is Trigger.WifiDisconnected -> "wifi_disconnected"
-        is Trigger.DataConnected -> "data_connected"
-        is Trigger.DataDisconnected -> "data_disconnected"
-        is Trigger.SsidConnected -> "ssid_connected"
-        is Trigger.TimeAt -> "time_at"
-    }
-
-    private val ssidInput = act.input(
-        "SSID 名称",
-        if (initial is Trigger.SsidConnected) initial.ssid else ""
-    )
-
-    private var timeMode: String = if (initial is Trigger.TimeAt) initial.mode else "daily"
-    private val timeInput = act.input("HH:mm，例如 08:00", if (initial is Trigger.TimeAt) initial.time else "08:00")
-    private val onceInput = act.input(
-        "yyyy-MM-dd HH:mm",
-        if (initial is Trigger.TimeAt && initial.at > 0) formatDateTime(initial.at) else ""
-    )
-
-    private lateinit var ssidBlock: LinearLayout
-    private lateinit var timeBlock: LinearLayout
-
-    fun show() {
-        val body = block(act)
-        body.addView(radioGroup(act, TYPES, type) { value ->
-            type = value
-            refresh()
-        })
-
-        ssidBlock = block(act).apply {
-            addView(act.label("SSID 名称"))
-            addView(ssidInput, LinearLayout.LayoutParams(MP, WC))
-        }
-        body.addView(ssidBlock, LinearLayout.LayoutParams(MP, WC))
-
-        val modeGroup = radioGroup(
-            act,
-            listOf("daily" to "每天", "once" to "单次定时"),
-            timeMode
-        ) { value ->
-            timeMode = value
-            refresh()
-        }
-        timeBlock = block(act).apply {
-            addView(act.label("定时方式"))
-            addView(modeGroup, LinearLayout.LayoutParams(MP, WC))
-            addView(timeInput, LinearLayout.LayoutParams(MP, WC))
-            addView(onceInput, LinearLayout.LayoutParams(MP, WC))
-        }
-        body.addView(timeBlock, LinearLayout.LayoutParams(MP, WC))
-
-        refresh()
-
-        AlertDialog.Builder(act)
-            .setTitle("当 · 触发事件")
-            .setView(dialogScroll(act, body))
-            .setPositiveButton("保存") { _, _ -> onResult(build()) }
-            .setNegativeButton("取消", null)
-            .show()
-    }
-
-    private fun refresh() {
-        if (!::ssidBlock.isInitialized) return
-        ssidBlock.visibility = if (type == "ssid_connected") View.VISIBLE else View.GONE
-        timeBlock.visibility = if (type == "time_at") View.VISIBLE else View.GONE
-        timeInput.visibility = if (timeMode == "daily") View.VISIBLE else View.GONE
-        onceInput.visibility = if (timeMode == "daily") View.GONE else View.VISIBLE
-    }
-
-    private fun build(): Trigger = when (type) {
-        "wifi_connected" -> Trigger.WifiConnected
-        "wifi_disconnected" -> Trigger.WifiDisconnected
-        "data_connected" -> Trigger.DataConnected
-        "data_disconnected" -> Trigger.DataDisconnected
-        "ssid_connected" -> Trigger.SsidConnected(ssidInput.text.toString().trim())
-        else -> Trigger.TimeAt(
-            mode = timeMode,
-            time = timeInput.text.toString().trim().ifBlank { "08:00" },
-            at = if (timeMode == "once") parseDateTime(onceInput.text.toString().trim()) else 0L
-        )
-    }
-
-    companion object {
-        private val TYPES = listOf(
-            "wifi_connected" to "Wi-Fi 已连接",
-            "wifi_disconnected" to "Wi-Fi 已断开",
-            "data_connected" to "移动数据已连接",
-            "data_disconnected" to "移动数据已断开",
-            "ssid_connected" to "连接到指定 SSID",
-            "time_at" to "单点定时"
-        )
-    }
-}
-
-/* ------------------------------------------------------------------ */
-/* 条件对话框                                                          */
-/* ------------------------------------------------------------------ */
-
-private class ConditionDialog(
-    private val act: MainActivity,
-    initial: Condition,
-    private val onResult: (Condition) -> Unit
-) {
-    private var type: String = when (initial) {
-        is Condition.WifiState -> "wifi_state"
-        is Condition.Ssid -> "ssid"
-        is Condition.DataState -> "data_state"
-        is Condition.Time -> "time"
-    }
-
-    private var wifiExpected = if (initial is Condition.WifiState) initial.expected else "disconnected"
-    private var dataExpected = if (initial is Condition.DataState) initial.expected else "on"
-    private var ssidMode = if (initial is Condition.Ssid) initial.mode else "is"
-    private var timeMode = if (initial is Condition.Time) initial.mode else "daily"
-
-    private val ssidInput = act.input("SSID 名称", if (initial is Condition.Ssid) initial.ssid else "")
-    private val startInput = act.input("开始 HH:mm", if (initial is Condition.Time) initial.start else "07:00")
-    private val endInput = act.input("结束 HH:mm", if (initial is Condition.Time) initial.end else "20:00")
-    private val onceInput = act.input(
-        "yyyy-MM-dd HH:mm",
-        if (initial is Condition.Time && initial.onceAt > 0) formatDateTime(initial.onceAt) else ""
-    )
-    private val dayPicker = DayPicker(act, if (initial is Condition.Time) initial.days.toSet() else emptySet())
-
-    private lateinit var wifiBlock: LinearLayout
-    private lateinit var dataBlock: LinearLayout
-    private lateinit var ssidBlock: LinearLayout
-    private lateinit var timeBlock: LinearLayout
-
-    fun show() {
-        val body = block(act)
-        body.addView(radioGroup(act, TYPES, type) { value ->
-            type = value
-            refresh()
-        })
-
-        wifiBlock = block(act).apply {
-            addView(act.label("期望状态"))
-            addView(
-                radioGroup(
-                    act,
-                    listOf("connected" to "Wi-Fi 已连接", "disconnected" to "Wi-Fi 已断开"),
-                    wifiExpected
-                ) { wifiExpected = it },
-                LinearLayout.LayoutParams(MP, WC)
-            )
-        }
-        body.addView(wifiBlock, LinearLayout.LayoutParams(MP, WC))
-
-        dataBlock = block(act).apply {
-            addView(act.label("期望状态"))
-            addView(
-                radioGroup(
-                    act,
-                    listOf("on" to "移动数据已开启", "off" to "移动数据已关闭"),
-                    dataExpected
-                ) { dataExpected = it },
-                LinearLayout.LayoutParams(MP, WC)
-            )
-        }
-        body.addView(dataBlock, LinearLayout.LayoutParams(MP, WC))
-
-        ssidBlock = block(act).apply {
-            addView(ssidInput, LinearLayout.LayoutParams(MP, WC))
-            addView(act.label("匹配方式"))
-            addView(
-                radioGroup(act, listOf("is" to "是", "is_not" to "不是"), ssidMode) { ssidMode = it },
-                LinearLayout.LayoutParams(MP, WC)
-            )
-        }
-        body.addView(ssidBlock, LinearLayout.LayoutParams(MP, WC))
-
-        val modeGroup = radioGroup(act, listOf("daily" to "每天", "once" to "单次定时"), timeMode) { value ->
-            timeMode = value
-            refresh()
-        }
-        timeBlock = block(act).apply {
-            addView(act.label("定时方式"))
-            addView(modeGroup, LinearLayout.LayoutParams(MP, WC))
-            addView(startInput, LinearLayout.LayoutParams(MP, WC))
-            addView(endInput, LinearLayout.LayoutParams(MP, WC))
-            addView(act.label("重复星期（不选表示每天）"))
-            addView(dayPicker.view, LinearLayout.LayoutParams(MP, WC))
-            addView(onceInput, LinearLayout.LayoutParams(MP, WC))
-        }
-        body.addView(timeBlock, LinearLayout.LayoutParams(MP, WC))
-
-        refresh()
-
-        AlertDialog.Builder(act)
-            .setTitle("如果 · 条件")
-            .setView(dialogScroll(act, body))
-            .setPositiveButton("保存") { _, _ -> onResult(build()) }
-            .setNegativeButton("取消", null)
-            .show()
-    }
-
-    private fun refresh() {
-        if (!::wifiBlock.isInitialized) return
-        wifiBlock.visibility = if (type == "wifi_state") View.VISIBLE else View.GONE
-        dataBlock.visibility = if (type == "data_state") View.VISIBLE else View.GONE
-        ssidBlock.visibility = if (type == "ssid") View.VISIBLE else View.GONE
-        timeBlock.visibility = if (type == "time") View.VISIBLE else View.GONE
-
-        val daily = timeMode == "daily"
-        startInput.visibility = if (daily) View.VISIBLE else View.GONE
-        endInput.visibility = if (daily) View.VISIBLE else View.GONE
-        dayPicker.view.visibility = if (daily) View.VISIBLE else View.GONE
-        onceInput.visibility = if (daily) View.GONE else View.VISIBLE
-    }
-
-    private fun build(): Condition = when (type) {
-        "wifi_state" -> Condition.WifiState(wifiExpected)
-        "data_state" -> Condition.DataState(dataExpected)
-        "ssid" -> Condition.Ssid(ssidInput.text.toString().trim(), ssidMode)
-        else -> Condition.Time(
-            mode = timeMode,
-            start = startInput.text.toString().trim().ifBlank { "07:00" },
-            end = endInput.text.toString().trim().ifBlank { "20:00" },
-            days = dayPicker.values(),
-            onceAt = if (timeMode == "once") {
-                parseDateTime(onceInput.text.toString().trim()).let {
-                    if (it > 0L) it else System.currentTimeMillis() + 600_000L
-                }
-            } else {
-                0L
-            },
-            onceDurationMinutes = 10
-        )
-    }
-
-    companion object {
-        private val TYPES = listOf(
-            "wifi_state" to "Wi-Fi 状态",
-            "ssid" to "指定 SSID",
-            "data_state" to "移动数据",
-            "time" to "时间段"
-        )
-    }
-}
-
-/* ------------------------------------------------------------------ */
-/* 动作对话框                                                          */
-/* ------------------------------------------------------------------ */
-
-private class ActionDialog(
-    private val act: MainActivity,
-    initial: Action,
-    private val onResult: (Action) -> Unit
-) {
-    private var type: String = when (initial) {
-        is Action.Wifi -> "wifi"
-        is Action.Data -> "data"
-        is Action.LaunchApp -> "launch_app"
-        is Action.Shell -> "shell"
-    }
-
-    private var switchOn = when (initial) {
-        is Action.Wifi -> initial.enable
-        is Action.Data -> initial.enable
-        else -> true
-    }
-    private var useRoot = if (initial is Action.Shell) initial.useRoot else true
-
-    private val packageInput = act.input("包名，如 com.tencent.mm", if (initial is Action.LaunchApp) initial.packageName else "")
-    private val commandInput = act.input("Shell 命令，如 svc wifi disable", if (initial is Action.Shell) initial.command else "")
-
-    private lateinit var switchBlock: LinearLayout
-    private lateinit var packageBlock: LinearLayout
-    private lateinit var shellBlock: LinearLayout
-
-    fun show() {
-        val body = block(act)
-        body.addView(radioGroup(act, TYPES, type) { value ->
-            type = value
-            refresh()
-        })
-
-        switchBlock = block(act).apply {
-            addView(act.label("执行方式"))
-            addView(
-                radioGroup(act, listOf("true" to "开启 / 打开", "false" to "关闭"), if (switchOn) "true" else "false") {
-                    switchOn = it == "true"
-                },
-                LinearLayout.LayoutParams(MP, WC)
-            )
-        }
-        body.addView(switchBlock, LinearLayout.LayoutParams(MP, WC))
-
-        packageBlock = block(act).apply {
-            addView(act.label("应用包名"))
-            addView(packageInput, LinearLayout.LayoutParams(MP, WC))
-        }
-        body.addView(packageBlock, LinearLayout.LayoutParams(MP, WC))
-
-        shellBlock = block(act).apply {
-            addView(act.label("命令"))
-            addView(commandInput, LinearLayout.LayoutParams(MP, WC))
-            addView(
-                CheckBox(act).apply {
-                    text = "使用 Root 权限执行"
-                    isChecked = useRoot
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                    setTextColor(act.clr(R.color.text_main))
-                    buttonTintList = ColorStateList.valueOf(act.clr(R.color.accent))
-                    setOnCheckedChangeListener { _, value -> useRoot = value }
-                }
-            )
-        }
-        body.addView(shellBlock, LinearLayout.LayoutParams(MP, WC))
-
-        refresh()
-
-        AlertDialog.Builder(act)
-            .setTitle("就 · 执行动作")
-            .setView(dialogScroll(act, body))
-            .setPositiveButton("保存") { _, _ -> onResult(build()) }
-            .setNegativeButton("取消", null)
-            .show()
-    }
-
-    private fun refresh() {
-        if (!::switchBlock.isInitialized) return
-        switchBlock.visibility = if (type == "wifi" || type == "data") View.VISIBLE else View.GONE
-        packageBlock.visibility = if (type == "launch_app") View.VISIBLE else View.GONE
-        shellBlock.visibility = if (type == "shell") View.VISIBLE else View.GONE
-    }
-
-    private fun build(): Action = when (type) {
-        "wifi" -> Action.Wifi(switchOn)
-        "data" -> Action.Data(switchOn)
-        "launch_app" -> Action.LaunchApp(packageInput.text.toString().trim())
-        else -> Action.Shell(commandInput.text.toString().trim(), useRoot)
-    }
-
-    companion object {
-        private val TYPES = listOf(
-            "wifi" to "Wi-Fi 开关",
-            "data" to "移动数据开关",
-            "launch_app" to "打开应用",
-            "shell" to "Shell 命令"
-        )
-    }
-}
-
-/* ------------------------------------------------------------------ */
-/* 星期多选                                                            */
-/* ------------------------------------------------------------------ */
-
-private class DayPicker(act: MainActivity, initial: Set<Int>) {
-    private val selected = initial.toMutableSet()
-    private val chips = mutableListOf<TextView>()
-
-    val view: LinearLayout = LinearLayout(act).apply {
-        orientation = LinearLayout.HORIZONTAL
-        for (day in 1..7) {
-            val chip = act.text("一二三四五六日"[day - 1].toString(), 13f, act.clr(R.color.text_main))
-            chip.gravity = Gravity.CENTER
-            chip.setPadding(0, act.dp(9), 0, act.dp(9))
-            chip.setOnClickListener {
-                if (day in selected) selected.remove(day) else selected.add(day)
-                paint(act)
-            }
-            addView(chip, LinearLayout.LayoutParams(0, WC, 1f).apply { rightMargin = act.dp(4) })
-            chips.add(chip)
-        }
-        paint(act)
-    }
-
-    private fun paint(act: MainActivity) {
-        chips.forEachIndexed { index, chip ->
-            val on = (index + 1) in selected
-            chip.background = if (on) {
-                act.roundBg(act.clr(R.color.accent), 8)
-            } else {
-                act.roundBg(Color.TRANSPARENT, 8, 1, act.clr(R.color.stroke))
-            }
-            chip.setTextColor(if (on) act.clr(R.color.on_accent) else act.clr(R.color.text_main))
-        }
-    }
-
-    fun values(): List<Int> = selected.sorted()
 }

@@ -8,7 +8,9 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (!Store.masterEnabled(context) || !Store.bootAutoStart(context)) return
         val result = ServiceControl.startFromBackground(context)
-        if (!result.ok) {
+        if (result.ok) {
+            AlarmScheduler.reschedule(context)
+        } else {
             Store.addLog(
                 context,
                 LogEntry(

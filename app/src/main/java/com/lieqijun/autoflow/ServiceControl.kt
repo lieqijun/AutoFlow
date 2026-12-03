@@ -33,6 +33,17 @@ object ServiceControl {
         }
     }
 
+    /** 到点触发时拉起一次评估；服务已在运行时按普通指令下发即可 */
+    fun runNow(context: Context) {
+        val intent = Intent(context, AutomationService::class.java)
+            .setAction(AutomationService.ACTION_RUN_NOW)
+        try {
+            context.startService(intent)
+        } catch (e: IllegalStateException) {
+            start(context)
+        }
+    }
+
     fun startFromBackground(context: Context): RootShell.Result = try {
         start(context)
         RootShell.Result(0, "服务已启动", "")

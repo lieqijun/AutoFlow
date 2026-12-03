@@ -22,6 +22,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class AutomationService : Service() {
     companion object {
@@ -43,6 +45,9 @@ class AutomationService : Service() {
     /** 规则 id -> 上次执行时间，防止动作自身引起的状态抖动导致连续触发 */
     private val lastRunAt = HashMap<String, Long>()
     private val lastMatched = HashMap<String, Boolean>()
+
+    /** 多条规则同时命中时排队执行，保证动作不会被插队打乱顺序 */
+    private val actionMutex = Mutex()
 
     @Volatile private var lastState: DeviceState? = null
     @Volatile private var evaluating = false
@@ -76,12 +81,14 @@ class AutomationService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                AlarmScheduler.cancel(this)
                 stopSelf()
                 return START_NOT_STICKY
             }
 
             ACTION_REFRESH -> {
                 syncForeground()
+                AlarmScheduler.reschedule(this)
                 return START_STICKY
             }
 
@@ -98,6 +105,7 @@ class AutomationService : Service() {
         }
         engineHandler.removeCallbacks(tick)
         engineHandler.post(tick)
+        AlarmScheduler.reschedule(this)
         return START_STICKY
     }
 
@@ -128,10 +136,13 @@ class AutomationService : Service() {
             val events = TriggerDetector.detect(previousState, state)
             lastState = state
 
-            val rules = Store.loadRules(this).filter { it.enabled }
             val now = System.currentTimeMillis()
+            val rules = Store.loadRules(this).filter { it.enabled }
 
             for (rule in rules) {
+                // 重复方式挂在规则上：每天 / 指定星期 / 单次
+                if (!RuleEngine.scheduleActive(rule.schedule, state.now)) continue
+
                 if (rule.triggers.isNotEmpty()) {
                     if (!RuleEngine.shouldEvaluate(rule, events, previousState, state)) continue
                 } else {
@@ -152,7 +163,7 @@ class AutomationService : Service() {
                     this,
                     LogEntry(
                         ruleName = rule.name,
-                        message = "当$triggerText，条件成立，执行 ${rule.actions.size} 个动作"
+                        message = "当$triggerText，条件成立，按顺序执行 ${rule.actions.size} 个动作"
                     )
                 )
                 scope.launch { executeActions(rule) }
@@ -164,30 +175,56 @@ class AutomationService : Service() {
             )
         } finally {
             evaluating = false
+            AlarmScheduler.reschedule(this)
         }
     }
 
+    /** 动作严格按配置顺序执行；多条规则同时命中时用互斥量排队，避免互相插队 */
     private suspend fun executeActions(rule: Rule) {
-        for (action in rule.actions) {
-            val result = when (action) {
-                is Action.Wifi -> DeviceActions.setWifi(action.enable)
-                is Action.Data -> DeviceActions.setData(action.enable)
-                is Action.LaunchApp -> DeviceActions.launchApp(this, action.packageName)
-                is Action.Shell -> DeviceActions.run(action.command, action.useRoot)
-            }
-            val detail = result.output.take(160).replace('\n', ' ')
-            Store.addLog(
-                this,
-                LogEntry(
-                    ruleName = rule.name,
-                    message = "${action.summary()} → ${if (detail.isBlank()) "完成" else detail}",
-                    success = result.ok
+        actionMutex.withLock {
+            for (action in rule.actions) {
+                val result = when (action) {
+                    is Action.Wifi -> DeviceActions.setWifi(action.enable)
+                    is Action.Data -> DeviceActions.setData(action.enable)
+                    is Action.App -> DeviceActions.setApp(this, action.packageName, action.enable)
+                    is Action.Delay -> {
+                        delay(action.seconds.coerceIn(1, 3600) * 1000L)
+                        RootShell.Result(0, "已等待 ${action.seconds} 秒", "")
+                    }
+                    is Action.Shell -> DeviceActions.run(action.command, action.useRoot)
+                }
+                val detail = result.output.take(160).replace('\n', ' ')
+                Store.addLog(
+                    this,
+                    LogEntry(
+                        ruleName = rule.name,
+                        message = "${action.summary()} → ${if (detail.isBlank()) "完成" else detail}",
+                        success = result.ok
+                    )
                 )
-            )
-            delay(400)
+                // 给系统一点时间让状态落地，下个动作才能读到新状态
+                if (action !is Action.Delay) delay(400)
+            }
         }
         DeviceStateProvider.invalidateCache()
+
+        // 单次规则跑完就自动停用，避免明天又跑一遍
+        if (rule.schedule.isOnce) disableOnceRule(rule)
+
+        AlarmScheduler.reschedule(this)
         engineHandler.post { evaluate() }
+    }
+
+    private fun disableOnceRule(rule: Rule) {
+        val all = Store.loadRules(this)
+        val target = all.firstOrNull { it.id == rule.id } ?: return
+        if (!target.enabled) return
+        target.enabled = false
+        Store.saveRules(this, all)
+        Store.addLog(
+            this,
+            LogEntry(ruleName = rule.name, message = "单次规则已执行，自动停用")
+        )
     }
 
     private fun createNotificationChannel() {
@@ -245,7 +282,7 @@ class AutomationService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("自动化引擎运行中")
-            .setContentText("已启用 $enabledRules 条规则，每 5 秒检查一次")
+            .setContentText("已启用 $enabledRules 条规则 · 事件触发即执行")
             .setContentIntent(openApp)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
