@@ -5,7 +5,9 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 
 /**
  * 定时类规则用系统闹钟精确触发，不靠轮询去"猜"时间点。
@@ -16,6 +18,22 @@ import android.os.Build
 object AlarmScheduler {
     private const val REQUEST_CODE = 4101
     const val ACTION_FIRE = "com.lieqijun.autoflow.ALARM_FIRE"
+
+    /** Android 12 起精确闹钟属于用户可单独收回的权限；12 以下默认允许 */
+    fun canScheduleExact(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        val manager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
+        return runCatching { manager.canScheduleExactAlarms() }.getOrDefault(false)
+    }
+
+    /**
+     * 系统「闹钟和提醒」授权页。
+     * 少数 ROM 没做这个页面，调用方需自行兜底到应用详情页。
+     */
+    fun exactAlarmIntent(context: Context): Intent = Intent(
+        Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+        Uri.parse("package:${context.packageName}")
+    )
 
     fun reschedule(context: Context) {
         val manager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return

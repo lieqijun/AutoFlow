@@ -9,6 +9,7 @@ object Store {
     private const val KEY_RULES = "rules_json"
     private const val KEY_MASTER = "master_enabled"
     private const val KEY_BATTERY_ASKED = "battery_asked"
+    private const val KEY_EXACT_ASKED = "exact_alarm_asked"
     private const val KEY_BOOT_AUTO = "boot_auto_start"
     private const val KEY_KEEP_ALIVE = "keep_alive_notification"
 
@@ -70,6 +71,13 @@ object Store {
 
     fun markBatteryAsked(ctx: Context) {
         prefs(ctx).edit().putBoolean(KEY_BATTERY_ASKED, true).apply()
+    }
+
+    /** 精确闹钟授权提示只主动弹一次，之后交给设置页手动授权 */
+    fun exactAlarmAsked(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_EXACT_ASKED, false)
+
+    fun markExactAlarmAsked(ctx: Context) {
+        prefs(ctx).edit().putBoolean(KEY_EXACT_ASKED, true).apply()
     }
 
     fun bootAutoStart(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_BOOT_AUTO, true)

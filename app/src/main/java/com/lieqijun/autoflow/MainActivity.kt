@@ -2,6 +2,7 @@ package com.lieqijun.autoflow
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -31,6 +32,7 @@ import kotlin.math.abs
 private const val REQ_IMPORT = 1001
 private const val REQ_BATTERY = 1002
 private const val REQ_NOTIFICATION = 1003
+private const val REQ_EXACT_ALARM = 1004
 
 class MainActivity : Activity() {
 
@@ -399,6 +401,31 @@ class MainActivity : Activity() {
         col.addView(general, LinearLayout.LayoutParams(MP, WC))
 
         col.addView(
+            text("权限", 13f, clr(R.color.text_main), bold = true)
+                .apply { setPadding(0, dp(16), 0, dp(8)) }
+        )
+        val perms = cardBox()
+        val exactSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        val exactAllowed = AlarmScheduler.canScheduleExact(this)
+        perms.addView(
+            settingItem(
+                "精确闹钟",
+                when {
+                    !exactSupported -> "当前系统无需授权，定时到点即触发。"
+                    exactAllowed -> "已允许，定时规则到点立即触发。"
+                    else -> "未允许，定时可能被系统推迟几十秒到几分钟；点此授权。"
+                }
+            ) {
+                when {
+                    !exactSupported -> toast("当前系统无需授权")
+                    exactAllowed -> toast("已允许精确闹钟")
+                    else -> requestExactAlarm()
+                }
+            }
+        )
+        col.addView(perms, LinearLayout.LayoutParams(MP, WC))
+
+        col.addView(
             text("规则数据", 13f, clr(R.color.text_main), bold = true)
                 .apply { setPadding(0, dp(16), 0, dp(8)) }
         )
@@ -622,9 +649,28 @@ class MainActivity : Activity() {
         val editor = EditorPage(this, rule, onSave = { saved ->
             upsertRule(saved)
             showHome()
+            promptExactAlarmIfNeeded(saved)
         }, onCancel = { showHome() })
         pageHost.addView(editor.build(), FrameLayout.LayoutParams(MP, MP))
         edgeSwipe.visibility = View.VISIBLE
+    }
+
+    /**
+     * 存了带「定时」触发的规则、但精确闹钟还没被允许时，引导一次授权。
+     * Android 13/14 起该权限默认拒绝，不给的话定时会被系统推迟。
+     */
+    private fun promptExactAlarmIfNeeded(rule: Rule) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        if (rule.triggers.none { it is Trigger.TimeAt }) return
+        if (AlarmScheduler.canScheduleExact(this)) return
+        if (Store.exactAlarmAsked(this)) return
+        Store.markExactAlarmAsked(this)
+        AlertDialog.Builder(this)
+            .setTitle("允许精确闹钟")
+            .setMessage("定时规则只有在「闹钟和提醒」被允许时才能准点触发，否则系统可能推迟几十秒到几分钟。之后也能在设置 → 精确闹钟里再打开。")
+            .setPositiveButton("去允许") { _, _ -> requestExactAlarm() }
+            .setNegativeButton("暂不") { _, _ -> }
+            .show()
     }
 
     private fun upsertRule(rule: Rule) {
@@ -677,6 +723,22 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 跳系统「闹钟和提醒」页；个别 ROM 没有该页面时退回应用详情 */
+    private fun requestExactAlarm() {
+        try {
+            startActivityForResult(AlarmScheduler.exactAlarmIntent(this), REQ_EXACT_ALARM)
+        } catch (e: Exception) {
+            try {
+                startActivityForResult(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")),
+                    REQ_EXACT_ALARM
+                )
+            } catch (e2: Exception) {
+                toast("无法打开精确闹钟设置")
+            }
+        }
+    }
+
     private fun requestNotificationPermission() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         val granted = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
@@ -715,6 +777,16 @@ class MainActivity : Activity() {
             REQ_BATTERY -> {
                 batteryIgnored = isIgnoringBatteryOptimizations()
                 if (page == Page.HOME) showHome()
+            }
+            REQ_EXACT_ALARM -> {
+                if (page == Page.HOME) showHome()
+                if (AlarmScheduler.canScheduleExact(this)) {
+                    // 权限回来了，让服务立刻用精确闹钟重排一次（之前可能退化成了非精确）
+                    runCatching { ServiceControl.refresh(this) }
+                    toast("已允许精确闹钟")
+                } else {
+                    toast("未允许精确闹钟，定时可能被推迟")
+                }
             }
         }
     }
